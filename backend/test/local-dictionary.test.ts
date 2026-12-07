@@ -99,5 +99,96 @@ test("local dictionary looks up phrases and ranks exact, prefix, then contains s
   assert.deepEqual(await provider.suggest("恢复", 8), [
     { word: "resilience", zhMeaning: "恢复力", kind: "word" },
   ]);
+  assert.deepEqual(await provider.suggest("水", 8), []);
+  provider.close();
+});
+
+test("indexed v6 dictionary serves prefix, contains, and Chinese suggestions without full table scans", async () => {
+  const indexedFile = resolve(directory, "dictionary-v6.sqlite");
+  const indexedDb = new Database(indexedFile);
+  indexedDb.exec(`
+    CREATE TABLE dictionary_entries(lemma TEXT PRIMARY KEY, phonetic TEXT NOT NULL DEFAULT '', zh_meaning TEXT, tags TEXT NOT NULL DEFAULT '', bnc INTEGER, frq INTEGER);
+    CREATE TABLE dictionary_meanings(id INTEGER PRIMARY KEY, lemma TEXT, pos TEXT, definition TEXT, example TEXT, source_record_id TEXT, source_id TEXT, sort_order INTEGER);
+    CREATE TABLE dictionary_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO dictionary_entries VALUES ('res', '', '保留', '', 10, 10);
+    INSERT INTO dictionary_entries VALUES ('resilient', 'rɪˈzɪliənt', '有韧性的；能迅速恢复的', 'ielts', 1, 1);
+    INSERT INTO dictionary_entries VALUES ('resilience', '', '恢复力；弹性', '', 2, 2);
+    INSERT INTO dictionary_entries VALUES ('irresilient', '', '无弹性的', '', 3, 3);
+    INSERT INTO dictionary_entries VALUES ('a lot of', '', '许多\n大量的', '', 4, 4);
+    INSERT INTO dictionary_entries VALUES ('abandon', '', 'vt. 放弃, 抛弃', '', 1, 1);
+    CREATE INDEX dictionary_entries_prefix2_rank_idx ON dictionary_entries(
+      substr(lemma, 1, 2),
+      COALESCE(frq, 999999999),
+      COALESCE(bnc, 999999999),
+      length(lemma),
+      lemma
+    );
+    CREATE VIRTUAL TABLE dictionary_lemma_fts USING fts5(
+      lemma,
+      content='dictionary_entries',
+      content_rowid='rowid',
+      detail='none',
+      tokenize='trigram'
+    );
+    INSERT INTO dictionary_lemma_fts(dictionary_lemma_fts) VALUES('rebuild');
+    CREATE VIRTUAL TABLE dictionary_zh_fts USING fts5(
+      bigrams,
+      content='',
+      detail='none',
+      tokenize='unicode61'
+    );
+  `);
+  const insZh = indexedDb.prepare("INSERT INTO dictionary_zh_fts(rowid, bigrams) VALUES (?, ?)");
+  for (const row of indexedDb.prepare("SELECT rowid, zh_meaning FROM dictionary_entries WHERE zh_meaning IS NOT NULL").all() as Array<{ rowid: number; zh_meaning: string }>) {
+    const bgs: string[] = [];
+    for (const m of row.zh_meaning.matchAll(/[\p{Script=Han}]{2,}/gu)) {
+      for (let i = 0; i < m[0].length - 1; i += 1) bgs.push(m[0].slice(i, i + 2));
+    }
+    if (bgs.length) insZh.run(row.rowid, [...new Set(bgs)].join(" "));
+  }
+
+  const prefixPlan = indexedDb.prepare(`
+    EXPLAIN QUERY PLAN
+    SELECT lemma, zh_meaning FROM dictionary_entries
+    WHERE substr(lemma, 1, 2) = ? AND lemma >= ? AND lemma < ? AND lemma <> ?
+    ORDER BY COALESCE(frq, 999999999), COALESCE(bnc, 999999999), length(lemma), lemma
+    LIMIT 8
+  `).all("re", "re", "re\uffff", "re") as Array<{ detail: string }>;
+  assert.equal(prefixPlan.some((step) => step.detail.includes("dictionary_entries_prefix2_rank_idx")), true);
+  assert.equal(prefixPlan.some((step) => step.detail.includes("TEMP B-TREE")), false);
+
+  const zhPlan = indexedDb.prepare(`
+    EXPLAIN QUERY PLAN
+    SELECT d.lemma, d.zh_meaning FROM dictionary_zh_fts f
+    JOIN dictionary_entries d ON d.rowid = f.rowid
+    WHERE dictionary_zh_fts MATCH ? AND instr(d.zh_meaning, ?) > 0
+    LIMIT 8
+  `).all('"放弃"', "放弃") as Array<{ detail: string }>;
+  assert.equal(zhPlan.some((step) => step.detail.includes("SCAN dictionary_entries")), false);
+  indexedDb.close();
+
+  const provider = new SqliteLocalDictionaryProvider(indexedFile);
+  assert.deepEqual(await provider.suggest("res", 4), [
+    { word: "res", zhMeaning: "保留", kind: "word" },
+    { word: "resilient", zhMeaning: "有韧性的；能迅速恢复的", kind: "word" },
+    { word: "resilience", zhMeaning: "恢复力；弹性", kind: "word" },
+    { word: "irresilient", zhMeaning: "无弹性的", kind: "word" },
+  ]);
+  assert.deepEqual(await provider.suggest("sili", 4), [
+    { word: "resilient", zhMeaning: "有韧性的；能迅速恢复的", kind: "word" },
+    { word: "resilience", zhMeaning: "恢复力；弹性", kind: "word" },
+    { word: "irresilient", zhMeaning: "无弹性的", kind: "word" },
+  ]);
+  assert.deepEqual(await provider.suggest("放弃", 8), [
+    { word: "abandon", zhMeaning: "vt. 放弃, 抛弃", kind: "word" },
+  ]);
+  assert.deepEqual(await provider.suggest("恢复力", 8), [
+    { word: "resilience", zhMeaning: "恢复力；弹性", kind: "word" },
+  ]);
+  assert.deepEqual(await provider.suggest("水", 8), []);
+  // Second call hits LRU cache with identical results.
+  assert.deepEqual(await provider.suggest("放弃", 8), [
+    { word: "abandon", zhMeaning: "vt. 放弃, 抛弃", kind: "word" },
+  ]);
   provider.close();
 });

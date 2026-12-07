@@ -1,5 +1,23 @@
-export const DICTIONARY_IMPORTER_VERSION = "5";
+export const DICTIONARY_IMPORTER_VERSION = "6";
 export const MAX_DICTIONARY_LEMMA_LENGTH = 160;
+
+const HAN_RUN = /[\p{Script=Han}]{2,}/gu;
+
+export function extractChineseBigrams(text) {
+  const out = [];
+  const seen = new Set();
+  for (const match of String(text).matchAll(HAN_RUN)) {
+    const run = match[0];
+    for (let index = 0; index < run.length - 1; index += 1) {
+      const bigram = run.slice(index, index + 2);
+      if (!seen.has(bigram)) {
+        seen.add(bigram);
+        out.push(bigram);
+      }
+    }
+  }
+  return out;
+}
 
 const BASE_WORD_TOKEN = "[a-z]+(?:'[a-z]+)*(?:-[a-z]+(?:'[a-z]+)*)*";
 const WORD_TOKEN = `(?:${BASE_WORD_TOKEN}|s(?:b|th|mb|mth)\\.)`;

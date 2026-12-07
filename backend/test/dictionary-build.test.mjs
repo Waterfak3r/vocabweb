@@ -7,7 +7,7 @@ import {
 } from "../scripts/dictionary-lemma.mjs";
 
 test("dictionary importer accepts normalized words and multi-word lemmas", () => {
-  assert.equal(DICTIONARY_IMPORTER_VERSION, "5");
+  assert.equal(DICTIONARY_IMPORTER_VERSION, "6");
   assert.equal(normalizeDictionaryLemma("  Depository   Financial Institution  "), "depository financial institution");
   assert.equal(normalizeDictionaryLemma("Rock’n’Roll"), "rock'n'roll");
   assert.equal(isValidDictionaryLemma("a lot of"), true);

@@ -10,6 +10,7 @@ import Database from "better-sqlite3";
 import YAML from "yaml";
 import {
   DICTIONARY_IMPORTER_VERSION,
+  extractChineseBigrams,
   isValidDictionaryLemma,
   normalizeDictionaryLemma,
 } from "./dictionary-lemma.mjs";
@@ -266,6 +267,39 @@ try {
     wiktionaryMeanings,
   };
   for (const [name, value] of Object.entries(counts)) metadata.run(`stats_${name}`, String(value));
+  db.exec(`
+    CREATE INDEX dictionary_entries_prefix2_rank_idx ON dictionary_entries(
+      substr(lemma, 1, 2),
+      COALESCE(frq, 999999999),
+      COALESCE(bnc, 999999999),
+      length(lemma),
+      lemma
+    );
+    CREATE VIRTUAL TABLE dictionary_lemma_fts USING fts5(
+      lemma,
+      content='dictionary_entries',
+      content_rowid='rowid',
+      detail='none',
+      tokenize='trigram'
+    );
+    INSERT INTO dictionary_lemma_fts(dictionary_lemma_fts) VALUES('rebuild');
+    CREATE VIRTUAL TABLE dictionary_zh_fts USING fts5(
+      bigrams,
+      content='',
+      detail='none',
+      tokenize='unicode61'
+    );
+  `);
+  const insertZhBigrams = db.prepare("INSERT INTO dictionary_zh_fts(rowid, bigrams) VALUES (?, ?)");
+  const zhRows = db.prepare("SELECT rowid, zh_meaning FROM dictionary_entries WHERE zh_meaning IS NOT NULL").all();
+  const buildZhFts = db.transaction((items) => {
+    for (const row of items) {
+      const bigrams = extractChineseBigrams(row.zh_meaning);
+      if (bigrams.length) insertZhBigrams.run(row.rowid, bigrams.join(" "));
+    }
+  });
+  buildZhFts(zhRows);
+  db.exec("INSERT INTO dictionary_zh_fts(dictionary_zh_fts) VALUES('optimize');");
   db.exec("ANALYZE; VACUUM;");
   db.close();
   console.log(`Dictionary built at ${output}`, counts);
