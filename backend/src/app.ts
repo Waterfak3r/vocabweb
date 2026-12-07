@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import cors from "cors";
 import express, { type ErrorRequestHandler, type RequestHandler } from "express";
@@ -1987,10 +1988,27 @@ export function createApp(options: CreateAppOptions = {}) {
     // express res.sendFile requires an absolute path; resolve against cwd if relative.
     const staticRoot = path.resolve(staticDir);
     const indexHtmlPath = path.resolve(staticRoot, "index.html");
+    const notFoundHtmlPath = path.resolve(staticRoot, "404.html");
+    const staticRouteHtmlFiles: Record<string, string> = {
+      "/": indexHtmlPath,
+      "/marketplace": path.resolve(staticRoot, "marketplace", "index.html"),
+      "/marketplace/contributions": path.resolve(staticRoot, "marketplace", "contributions", "index.html"),
+      "/wordbook": path.resolve(staticRoot, "wordbook", "index.html"),
+      "/messages": path.resolve(staticRoot, "messages", "index.html"),
+      "/account": path.resolve(staticRoot, "account", "index.html"),
+      "/sources": path.resolve(staticRoot, "sources", "index.html"),
+      "/privacy": path.resolve(staticRoot, "privacy", "index.html"),
+    };
+    const isDynamicSpaRoute = (normalizedPath: string): boolean =>
+      normalizedPath === "/flashcards"
+      || normalizedPath === "/dictation"
+      || /^\/marketplace\/[A-Za-z0-9_-]+$/.test(normalizedPath)
+      || /^\/marketplace\/[A-Za-z0-9_-]+\/(?:contributions|revisions)\/[A-Za-z0-9_-]+$/.test(normalizedPath);
 
     app.use(
       express.static(staticDir, {
         index: false,
+        redirect: false,
         setHeaders(response, filePath) {
           // Vite emits hashed filenames under an "assets" directory; those are safe
           // to cache forever. Everything else must be revalidated each request.
@@ -2005,14 +2023,31 @@ export function createApp(options: CreateAppOptions = {}) {
       }),
     );
 
-    // SPA deep-link fallback. Registered as a plain middleware (Express 5 /
-    // path-to-regexp v8 rejects bare "*" string wildcards). GET/HEAD requests for
-    // non-/api paths that matched no static file get index.html so client-side
-    // routing can take over; every other request falls through to the JSON 404.
+    // SPA deep-link routing + real HTTP 404 for unknown paths. Registered as a
+    // plain middleware (Express 5 / path-to-regexp v8 rejects bare "*" wildcards).
+    // Known frontend routes serve their pre-rendered route HTML (or index.html
+    // fallback in minimal fixtures); unknown paths return HTTP 404 with 404.html
+    // so crawlers see a real 404 while browsers still mount the SPA 404 screen.
     app.use((request, response, next) => {
       if ((request.method === "GET" || request.method === "HEAD") && !request.path.startsWith("/api")) {
+        const normalizedPath = request.path.length > 1 ? request.path.replace(/\/+$/, "") || "/" : "/";
+        const mappedHtml = staticRouteHtmlFiles[normalizedPath];
         response.setHeader("Cache-Control", "no-cache");
-        response.sendFile(indexHtmlPath, (error) => {
+        if (mappedHtml) {
+          const target = existsSync(mappedHtml) ? mappedHtml : indexHtmlPath;
+          response.sendFile(target, (error) => {
+            if (error) next(error);
+          });
+          return;
+        }
+        if (isDynamicSpaRoute(normalizedPath)) {
+          response.sendFile(indexHtmlPath, (error) => {
+            if (error) next(error);
+          });
+          return;
+        }
+        const notFoundTarget = existsSync(notFoundHtmlPath) ? notFoundHtmlPath : indexHtmlPath;
+        response.status(404).sendFile(notFoundTarget, (error) => {
           if (error) next(error);
         });
         return;

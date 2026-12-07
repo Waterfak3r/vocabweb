@@ -147,3 +147,53 @@ test("without a static dir, non-API routes keep returning the JSON 404", async (
     await server.close();
   }
 });
+
+test("unknown non-API paths return HTTP 404 with 404.html when present, and pre-rendered routes serve their HTML", async () => {
+  const seoDir = await mkdtemp(path.join(tmpdir(), "vacab-seo-static-"));
+  try {
+    const homeHtml = '<!doctype html><title>Home</title><div id="root">Home</div>';
+    const marketHtml = '<!doctype html><title>Market</title><div id="root">Market</div>';
+    const notFoundHtml = '<!doctype html><meta name="robots" content="noindex, follow"><title>404</title><div id="root">404</div>';
+    await writeFile(path.join(seoDir, "index.html"), homeHtml, "utf8");
+    await writeFile(path.join(seoDir, "404.html"), notFoundHtml, "utf8");
+    await mkdir(path.join(seoDir, "marketplace"), { recursive: true });
+    await writeFile(path.join(seoDir, "marketplace", "index.html"), marketHtml, "utf8");
+    await writeFile(path.join(seoDir, "robots.txt"), "User-agent: *\nAllow: /\n", "utf8");
+    await writeFile(path.join(seoDir, "sitemap.xml"), '<?xml version="1.0" encoding="UTF-8"?><urlset></urlset>', "utf8");
+    await writeFile(path.join(seoDir, "llms.txt"), "# WeVocab\n", "utf8");
+
+    const server = await startServer({ staticDir: seoDir });
+    try {
+      const market = await fetch(`${server.baseUrl}/marketplace`, { redirect: "manual" });
+      assert.equal(market.status, 200);
+      assert.equal(await market.text(), marketHtml);
+
+      const dynamicBook = await fetch(`${server.baseUrl}/marketplace/catalog-abc123`);
+      assert.equal(dynamicBook.status, 200);
+      assert.equal(await dynamicBook.text(), homeHtml);
+
+      const missing = await fetch(`${server.baseUrl}/nonexistent-route-check`);
+      assert.equal(missing.status, 404);
+      assert.equal(missing.headers.get("cache-control"), "no-cache");
+      assert.equal(await missing.text(), notFoundHtml);
+
+      const robots = await fetch(`${server.baseUrl}/robots.txt`);
+      assert.equal(robots.status, 200);
+      assert.match(robots.headers.get("content-type") ?? "", /^text\/plain/i);
+      assert.equal(await robots.text(), "User-agent: *\nAllow: /\n");
+
+      const sitemap = await fetch(`${server.baseUrl}/sitemap.xml`);
+      assert.equal(sitemap.status, 200);
+      assert.match(sitemap.headers.get("content-type") ?? "", /xml/i);
+
+      const llms = await fetch(`${server.baseUrl}/llms.txt`);
+      assert.equal(llms.status, 200);
+      assert.match(llms.headers.get("content-type") ?? "", /^text\/plain/i);
+      assert.equal(await llms.text(), "# WeVocab\n");
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(seoDir, { recursive: true, force: true });
+  }
+});
