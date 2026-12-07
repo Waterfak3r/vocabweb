@@ -163,6 +163,9 @@ describe('DictationPrompt actions', () => {
       expect(feedbackHtml.match(/\/əˈbændən\//g)).toHaveLength(1)
       expect(feedbackHtml).toContain('They abandoned the plan.')
       expect(maskWordInExample('She studies hard every day.', 'study')).toBe('She ____ hard every day.')
+      expect(maskWordInExample('The bus stopped and we were stopping.', 'stop')).toBe('The bus ____ and we were ____.')
+      expect(maskWordInExample('We planned a trip while planning ahead.', 'plan')).toBe('We ____ a trip while ____ ahead.')
+      expect(maskWordInExample('They equipped the lab well.', 'equip')).toBe('They ____ the lab well.')
     } finally {
       vi.unstubAllGlobals()
     }

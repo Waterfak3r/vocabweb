@@ -51,6 +51,11 @@ export function maskWordInExample(example: string, word: string): string {
     variants.add(`${trimmed}ed`)
     variants.add(`${trimmed}ing`)
     variants.add(`${trimmed}d`)
+    if (/(?:[^aeiou]|qu)[aeiou][bcdfghjklmnpqrstvwz]$/i.test(trimmed)) {
+      const doubled = `${trimmed}${trimmed.slice(-1)}`
+      variants.add(`${doubled}ed`)
+      variants.add(`${doubled}ing`)
+    }
     if (trimmed.endsWith('e') && trimmed.length >= 4) {
       const stem = trimmed.slice(0, -1)
       variants.add(`${stem}ing`)
