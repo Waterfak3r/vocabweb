@@ -7,7 +7,7 @@
 .messages-hero { max-width: 42rem; margin-bottom: 2rem; }
 .messages-hero h1 { margin: 0.25rem 0 0.65rem; font-family: var(--font-serif); font-size: var(--text-3xl); }
 .messages-hero > p:last-child { color: var(--muted); }
-.marginal { color: var(--gold-strong); font-family: var(--font-mono); font-size: var(--text-xs); letter-spacing: 0.16em; }
+.messages-hero .marginal { color: var(--gold-strong); font-family: var(--font-mono); font-size: var(--text-xs); letter-spacing: 0.16em; }
 
 .message-composer {
   display: grid;
