@@ -363,59 +363,62 @@ export function SiteHeader() {
             {importDraftBadge.taskCount > 1 && <span className="import-status-count" aria-hidden="true"><span>{importDraftBadge.taskCount}</span></span>}
           </button>}
         </span>
-        {NAVIGATION.map(({ to, label, icon, end }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={end}
-            className={({ isActive }) =>
-              isActive ? 'nav-link active' : 'nav-link'
-            }
-          >
-            <NavIcon name={icon} />
-            {label}
-            {to === '/messages' && unreadMessages > 0 && <span className="nav-unread" aria-label={`${unreadMessages} 条未读回复`}>{unreadMessages > 99 ? '99+' : unreadMessages}</span>}
-          </NavLink>
-        ))}
-        <div ref={donationMenuRef} className={`donation-menu${donationOpen ? ' open' : ''}`}>
-          <button
-            ref={donationTriggerRef}
-            type="button"
-            className="nav-link nav-action donation-trigger"
-            aria-expanded={donationOpen}
-            aria-haspopup="dialog"
-            onClick={() => setDonationOpen((open) => !open)}
-          >
-            <NavIcon name="donation" />
-            打赏
-          </button>
-          <div className="donation-popover" role="dialog" aria-label="打赏">
-            <p>感谢支持</p>
-            {donationImageUrl && !donationImageFailed ? (
-              <img src={donationImageUrl} alt="打赏二维码" referrerPolicy="no-referrer" onError={() => setDonationImageFailed(true)} />
-            ) : (
-              <div className="donation-placeholder" role="img" aria-label="打赏码待配置">
-                <span aria-hidden="true">赏</span>
-                <small>打赏码待配置</small>
-              </div>
-            )}
-          </div>
+        <div className="nav-primary">
+          {NAVIGATION.map(({ to, label, icon, end }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={end}
+              className={({ isActive }) =>
+                isActive ? 'nav-link active' : 'nav-link'
+              }
+            >
+              <NavIcon name={icon} />
+              {label}
+              {to === '/messages' && unreadMessages > 0 && <span className="nav-unread" aria-label={`${unreadMessages} 条未读回复`}>{unreadMessages > 99 ? '99+' : unreadMessages}</span>}
+            </NavLink>
+          ))}
         </div>
-        <button
-          type="button"
-          className="nav-link theme-toggle"
-          aria-label={themeActionLabel}
-          title={themeActionLabel}
-          onClick={toggleTheme}
-        >
-          <svg className="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="4.5" y="4.5" width="10" height="10" rx="1.5" />
-            <rect x="9.5" y="9.5" width="10" height="10" rx="1.5" />
-            {(theme === 'graphite' || theme === 'classic-dark') && <path d="m12.5 13.5 4 4M15 11l3 3" />}
-          </svg>
-          <span>风格</span>
-        </button>
-        <div ref={accountMenuRef} className="account-menu">
+        <div className="nav-utilities">
+          <div ref={donationMenuRef} className={`donation-menu${donationOpen ? ' open' : ''}`}>
+            <button
+              ref={donationTriggerRef}
+              type="button"
+              className="nav-link nav-action donation-trigger"
+              aria-expanded={donationOpen}
+              aria-haspopup="dialog"
+              onClick={() => setDonationOpen((open) => !open)}
+            >
+              <NavIcon name="donation" />
+              <span className="nav-util-label">打赏</span>
+            </button>
+            <div className="donation-popover" role="dialog" aria-label="打赏">
+              <p>感谢支持</p>
+              {donationImageUrl && !donationImageFailed ? (
+                <img src={donationImageUrl} alt="打赏二维码" referrerPolicy="no-referrer" onError={() => setDonationImageFailed(true)} />
+              ) : (
+                <div className="donation-placeholder" role="img" aria-label="打赏码待配置">
+                  <span aria-hidden="true">赏</span>
+                  <small>打赏码待配置</small>
+                </div>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="nav-link theme-toggle"
+            aria-label={themeActionLabel}
+            title={themeActionLabel}
+            onClick={toggleTheme}
+          >
+            <svg className="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="4.5" y="4.5" width="10" height="10" rx="1.5" />
+              <rect x="9.5" y="9.5" width="10" height="10" rx="1.5" />
+              {(theme === 'graphite' || theme === 'classic-dark') && <path d="m12.5 13.5 4 4M15 11l3 3" />}
+            </svg>
+            <span className="nav-util-label">风格</span>
+          </button>
+          <div ref={accountMenuRef} className="account-menu">
           <Link
             className={`nav-link account-trigger${pathname === '/account' ? ' active' : ''}`}
             to="/account"
@@ -477,6 +480,7 @@ export function SiteHeader() {
               )}
             </div>
           )}
+        </div>
         </div>
         <span ref={navIndicatorRef} className="nav-indicator" aria-hidden="true" />
       </nav>

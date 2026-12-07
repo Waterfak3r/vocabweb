@@ -78,6 +78,11 @@
   align-self: stretch;
 }
 
+.nav-primary,
+.nav-utilities {
+  display: contents;
+}
+
 .nav-link {
   position: relative;
   display: inline-flex;
@@ -594,6 +599,30 @@
 
   .app-shell { width: 100%; overflow-x: clip; }
 
+  .site-header {
+    position: relative;
+    align-items: stretch;
+    flex-direction: column;
+    gap: 0;
+    min-height: 0;
+    padding: 0 0.65rem;
+  }
+
+  .brand {
+    min-height: 2.75rem;
+    max-width: calc(100% - 11.2rem);
+    gap: 0.4rem;
+    padding-block: 0.2rem;
+  }
+
+  .brand-mark { font-size: 1.45rem; }
+  .brand-name {
+    overflow: hidden;
+    font-size: 0.98rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .site-footer {
     flex-wrap: wrap;
     gap: 0.35rem 0.75rem;
@@ -604,42 +633,137 @@
   .site-footer > .footer-rule { display: none; }
 
   .main-nav {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0.1rem 0.2rem;
+    position: static;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    width: 100%;
     max-width: 100%;
   }
 
-  /* Keeps the toggle's tap target past the 24px minimum without eating a label column. */
-  .theme-toggle { padding-inline: 0.35rem; }
+  .nav-indicator { display: none; }
 
+  .nav-primary {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.1rem;
+    width: 100%;
+    border-top: 1px solid color-mix(in srgb, var(--rule) 65%, transparent);
+  }
+
+  .nav-primary .nav-link {
+    min-height: 2.75rem;
+    padding: 0.35rem 0.15rem;
+    font-size: 0.82rem;
+  }
+
+  .nav-utilities {
+    position: absolute;
+    top: 0;
+    right: 0.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.05rem;
+    height: 2.75rem;
+  }
+
+  .nav-utilities .nav-util-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .nav-utilities .donation-trigger,
+  .nav-utilities .theme-toggle {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .nav-utilities .account-menu {
+    display: inline-flex;
+    align-items: center;
+    gap: 0;
+  }
+
+  .nav-utilities .account-trigger {
+    min-height: 2.75rem;
+    padding: 0.25rem 0.3rem;
+    font-size: 0.78rem;
+  }
+
+  .nav-utilities .account-menu-toggle {
+    min-width: 2.25rem;
+    min-height: 2.75rem;
+    padding: 0;
+    justify-content: center;
+  }
 
   .nav-link {
     min-width: 0;
     justify-content: center;
-    gap: 0.15rem;
+    gap: 0.2rem;
     padding-inline: 0.2rem;
     font-size: 0.8rem;
     white-space: nowrap;
   }
 
+  .nav-link.active::after {
+    content: '';
+    position: absolute;
+    right: 12%;
+    bottom: 0;
+    left: 12%;
+    height: 2.5px;
+    border-radius: 2px 2px 0 0;
+    background: var(--accent);
+  }
+
+  .nav-unread {
+    top: 0.22rem;
+    right: 0.12rem;
+  }
+
   .account-menu,
   .donation-menu { min-width: 0; justify-content: center; }
-  .account-popover { min-width: 9rem; }
+  .account-popover { right: 0; min-width: 9rem; }
+  .donation-popover { top: calc(100% + 0.35rem); right: 0; }
 
-  .nav-icon { width: 1rem; height: 1rem; flex: 0 0 auto; }
-  .import-status-slot { width: 100%; min-width: 0; flex-basis: auto; }
-  .import-status-badge { width: 100%; min-width: 0; justify-content: center; padding-inline: 0.25rem; }
-  .import-status-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .nav-icon { width: 1.05rem; height: 1.05rem; flex: 0 0 auto; }
+  .nav-primary .nav-icon { display: none; }
+  .import-status-slot { width: 100%; min-width: 0; flex: 0 0 auto; padding-bottom: 0.3rem; }
+  .import-status-slot:empty { display: none; padding: 0; }
+  .import-status-badge {
+    position: static;
+    transform: none;
+    width: 100%;
+    min-width: 0;
+    min-height: 2rem;
+    justify-content: center;
+    padding: 0.25rem 0.5rem;
+  }
+  .import-status-label {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .import-status-count { display: none; }
+  .site-main { padding-top: 1.1rem; }
 }
 
 @media (max-width: 390px) {
-  .nav-link { font-size: 0.74rem; }
-  .nav-icon { display: none; }
-  /* The style control keeps its two-sheet mark where other navigation icons drop. */
-  .theme-toggle .nav-icon { display: block; }
-  .import-status-badge { font-size: 0.68rem; }
+  .brand-name { font-size: 0.9rem; }
+  .nav-primary .nav-link { font-size: 0.78rem; }
+  .import-status-badge { font-size: 0.7rem; }
 }
 .nav-unread {
   position: absolute;

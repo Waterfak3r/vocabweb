@@ -323,6 +323,12 @@
   gap: 0.3rem;
 }
 
+@media (hover: none), (pointer: coarse), (max-width: 640px) {
+  .shortcut-hint {
+    display: none;
+  }
+}
+
 /* ── Chip (高频词 quick-lookup) ──────────── */
 
 .chip-row {

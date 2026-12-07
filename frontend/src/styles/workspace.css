@@ -36,10 +36,30 @@
 @media (max-width: 640px) { .workspace-page { padding-top: 0; }.workspace-book-list { grid-template-columns: 1fr 1fr; }.workspace-book-list > button { grid-template-columns: 2.2rem minmax(0,1fr) auto; }.workspace-overview { grid-template-columns: 1fr; padding: 1rem; }.workspace-overview > .workspace-cover { justify-self: center; }.workspace-title-row h1 { font-size: 1.6rem; }.workspace-summary-stats { grid-template-columns: 1fr 1fr; gap: .7rem 0; }.workspace-summary-stats span:nth-child(2) { border-right: 0; }.workspace-summary-stats span:nth-child(3) { padding-left: 0; }.workspace-summary-stats.levels-5 { grid-template-columns: 1fr 1fr; }.workspace-summary-stats.levels-5 span:nth-child(4) { border-right: 0; }.workspace-summary-stats.levels-5 span:nth-child(5) { padding-left: 0; }.overview-actions { grid-template-columns: 1fr; }.plan-cards, .workspace-rail { grid-template-columns: 1fr; }.workspace-lower { grid-template-columns: 1fr; }.recent-study { overflow-x: auto; }.recent-study > div { min-width: 34rem; }.study-calendar { overflow-x: auto; }.calendar-days { min-width: 27rem; }.workspace-study { margin-top: 0; border-radius: 0; border-inline: 0; }.workspace-study-header { grid-template-columns: 1fr auto; }.workspace-study-header > span { grid-row: 2; }.workspace-study-header h1 { grid-row: 2; font-size: 1.1rem; }.workspace-session-summary { margin: 2.5rem auto; }.workspace-session-summary h2 { font-size: 1.45rem; } }
 
 @media (max-width: 640px) {
+  .workspace-page,
+  .workspace-page > *,
+  .workspace-main > *,
+  .workspace-lower,
+  .workspace-lower > section,
+  .workspace-rail,
+  .workspace-rail > section,
+  .workspace-overview,
+  .workspace-overview-main,
+  .workspace-plan,
+  .plan-card,
+  .recent-study,
+  .study-calendar {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
   .recent-study { overflow: visible; }
-  .recent-study > .recent-study-table-wrap { min-width: 0; overflow-x: auto; }
-  .recent-study table { min-width: 34rem; }
+  .recent-study > div { min-width: 0; }
+  .recent-study > .recent-study-table-wrap { width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; }
+  .recent-study table { min-width: 28rem; }
   .workspace-data { grid-template-columns: auto minmax(0, 1fr); }
+  .workspace-category-editor { flex-wrap: wrap; }
+  .workspace-category-field { width: min(14rem, 100%); flex: 1 1 10rem; }
 }
 
 /* Custom study system */
@@ -379,23 +399,21 @@
   .review-schedule-settings > div { grid-template-columns: 1fr; }
   .workspace-study-modal { padding: .7rem; max-height: 92vh; max-height: 92dvh; }
   .workspace-study-modal .session-close {
-    top: .45rem;
-    right: .45rem;
-    width: 2.6rem;
-    height: 2.6rem;
+    top: .4rem;
+    right: .4rem;
+    width: 2.75rem;
+    height: 2.75rem;
   }
   .workspace-study-modal .workspace-study-header {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     align-items: center;
-    padding-right: 2.85rem;
+    padding-right: 3rem;
   }
   .workspace-study-modal .workspace-study-header > button {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.5rem;
-    padding: 0.3rem 0.7rem;
+    display: none;
   }
   .workspace-study-modal .workspace-study-header > span { grid-row: auto; min-width: 0; }
+  .workspace-study-modal .workspace-study-header > span strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .workspace-study-modal .workspace-study-header h1 { display: none; }
   .meaning-preference { grid-template-columns: 1fr; }
 }
@@ -644,7 +662,9 @@
   .study-verdicts.three-way { gap: .2rem; }
   .study-verdicts.three-way .study-verdict { padding-inline: .25rem; font-size: 1.15rem; }
   .study-answer-feedback { grid-template-columns: 1fr; justify-items: center; text-align: center; }
-  .meaning-choice-stage > header { padding-inline: 2.6rem; }
+  .meaning-choice-stage > header { padding: .85rem .4rem; gap: .3rem; }
+  .meaning-choice-tools { position: static; margin-top: .3rem; justify-content: center; flex-wrap: wrap; }
+  .meaning-choice-tools > button { min-height: 2.5rem; padding: .45rem .85rem; }
   .meaning-choice-feedback { align-items: stretch; flex-direction: column; }
 }
 
@@ -760,6 +780,7 @@
   .workspace-page,
   .workspace-page-empty {
     grid-template-columns: minmax(0, 1fr);
+    margin-top: 0;
   }
 
   .workspace-sidebar {
