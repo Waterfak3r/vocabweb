@@ -167,25 +167,47 @@ function bigrams(word: string): Set<string> {
   return result;
 }
 
-function spellingSimilarity(left: string, right: string): number {
-  const a = bigrams(left);
-  const b = bigrams(right);
-  let shared = 0;
-  for (const pair of a) if (b.has(pair)) shared += 1;
-  return shared / Math.max(1, a.size + b.size - shared);
-}
-
-function lexicalSimilarity(target: string, candidate: string): number {
-  const targetRoots = stripAffixes(target);
+function lexicalSimilarityWithPrecomputed(
+  target: string,
+  targetRoots: Set<string>,
+  targetBigrams: Set<string>,
+  candidate: string,
+): number {
   const candidateRoots = stripAffixes(candidate);
   let score = 0;
-  if ([...targetRoots].some((root) => candidateRoots.has(root) && root.length >= 4)) score += 120;
-  if ([...targetRoots].some((root) => root.length >= 4 && (candidate.includes(root) || [...candidateRoots].some((other) => other.includes(root))))) score += 70;
+  for (const root of targetRoots) {
+    if (root.length < 4) continue;
+    if (candidateRoots.has(root)) {
+      score += 120;
+      break;
+    }
+  }
+  for (const root of targetRoots) {
+    if (root.length < 4) continue;
+    if (candidate.includes(root)) {
+      score += 70;
+      break;
+    }
+    let matched = false;
+    for (const other of candidateRoots) {
+      if (other.includes(root)) {
+        matched = true;
+        break;
+      }
+    }
+    if (matched) {
+      score += 70;
+      break;
+    }
+  }
   if (COMMON_PREFIXES.some((prefix) => target.startsWith(prefix) && candidate.startsWith(prefix))) score += 30;
   if (COMMON_SUFFIXES.some((suffix) => target.endsWith(suffix) && candidate.endsWith(suffix))) score += 30;
   score += Math.min(4, sharedEdge(target, candidate)) * 5;
   score += Math.min(4, sharedEdge(target, candidate, true)) * 5;
-  score += spellingSimilarity(target, candidate) * 40;
+  const b = bigrams(candidate);
+  let shared = 0;
+  for (const pair of targetBigrams) if (b.has(pair)) shared += 1;
+  score += (shared / Math.max(1, targetBigrams.size + b.size - shared)) * 40;
   score -= Math.abs(target.length - candidate.length) * 1.5;
   return score;
 }
@@ -1668,33 +1690,86 @@ export abstract class BaseStore implements StudyStore {
       const target = book?.words.find((word) => word.id === task?.wordId);
       if (!round || !task || task.id !== taskId || task.exercise !== "meaning-choice" || !book || !target) return null;
 
+      const preferredLanguage = meaningPreference ?? round.meaningPreference;
+      const zhHasPosPrefix = /^(?:n|v|vt|vi|a|adj|ad|adv|prep|conj|pron|num|art|int|interj|aux|abbr|pl)\.\s*/i;
       const asOption = (entry: StudyWordEntry, wordId: string): StudyChoiceOption | null => {
         const first = entry.meanings.find((meaning) => meaning.definition.trim()) ?? entry.meanings[0];
         const englishDefinition = first?.definition.trim();
         const chineseDefinition = entry.zhMeaning?.trim();
-        const definition = (meaningPreference ?? round.meaningPreference) === "zh"
+        const usingChinese = preferredLanguage === "zh" ? Boolean(chineseDefinition) : !englishDefinition;
+        const definition = preferredLanguage === "zh"
           ? chineseDefinition || englishDefinition
           : englishDefinition || chineseDefinition;
         if (!definition) return null;
-        return { wordId, word: entry.word, pos: first?.pos ?? "", definition };
+        const pos = usingChinese && zhHasPosPrefix.test(definition) ? "" : (first?.pos ?? "");
+        return { wordId, word: entry.word, pos, definition };
       };
       const correct = asOption(target, target.id);
       if (!correct) return { taskId: task.id, wordId: target.id, options: [] };
 
+      const MAX_DISTRACTOR_POOL = 120;
+      const MIN_LOCAL_POOL = 30;
+      const targetPos = (target.meanings.find((meaning) => meaning.definition.trim()) ?? target.meanings[0])?.pos ?? "";
       const pool = new Map<string, { entry: StudyWordEntry; wordId: string; local: boolean }>();
-      for (const candidateBook of client.wordbooks.filter((item) => !item.deletedAt)) {
-        for (const candidate of candidateBook.words) {
-          if (!pool.has(candidate.word)) pool.set(candidate.word, { entry: candidate, wordId: candidate.id, local: candidateBook.id === book.id });
+      const addCandidate = (entry: StudyWordEntry, wordId: string, local: boolean) => {
+        if (entry.word === target.word || pool.has(entry.word)) return;
+        pool.set(entry.word, { entry, wordId, local });
+      };
+
+      if (book.words.length <= MAX_DISTRACTOR_POOL) {
+        for (const candidate of book.words) addCandidate(candidate, candidate.id, true);
+      } else {
+        const targetFirst = target.word[0];
+        const targetLen = target.word.length;
+        for (const candidate of book.words) {
+          if (candidate.word[0] === targetFirst || Math.abs(candidate.word.length - targetLen) <= 2) {
+            addCandidate(candidate, candidate.id, true);
+            if (pool.size >= MAX_DISTRACTOR_POOL) break;
+          }
+        }
+        if (pool.size < MAX_DISTRACTOR_POOL) {
+          const stride = Math.max(1, Math.floor(book.words.length / MAX_DISTRACTOR_POOL));
+          for (let index = 0; index < book.words.length && pool.size < MAX_DISTRACTOR_POOL; index += stride) {
+            const candidate = book.words[index]!;
+            addCandidate(candidate, candidate.id, true);
+          }
         }
       }
-      state.catalog.forEach((catalogBook) => catalogBook.words.forEach((candidate, index) => {
-        if (!pool.has(candidate.word)) {
-          pool.set(candidate.word, { entry: candidate, wordId: `catalog-${catalogBook.id}-${index}`, local: false });
+
+      if (pool.size < MIN_LOCAL_POOL) {
+        for (const candidateBook of client.wordbooks) {
+          if (candidateBook.deletedAt || candidateBook.id === book.id) continue;
+          for (const candidate of candidateBook.words) {
+            addCandidate(candidate, candidate.id, false);
+            if (pool.size >= MAX_DISTRACTOR_POOL) break;
+          }
+          if (pool.size >= MAX_DISTRACTOR_POOL) break;
         }
-      }));
-      pool.delete(target.word);
+      }
+
+      if (pool.size < MIN_LOCAL_POOL) {
+        for (const catalogBook of state.catalog) {
+          for (let index = 0; index < catalogBook.words.length && pool.size < MAX_DISTRACTOR_POOL; index += 1) {
+            const candidate = catalogBook.words[index]!;
+            if (targetPos && candidate.meanings[0]?.pos && candidate.meanings[0].pos !== targetPos) continue;
+            addCandidate(candidate, `catalog-${catalogBook.id}-${index}`, false);
+          }
+          if (pool.size >= MAX_DISTRACTOR_POOL) break;
+        }
+        if (pool.size < MIN_LOCAL_POOL) {
+          for (const catalogBook of state.catalog) {
+            for (let index = 0; index < catalogBook.words.length && pool.size < MAX_DISTRACTOR_POOL; index += 1) {
+              const candidate = catalogBook.words[index]!;
+              addCandidate(candidate, `catalog-${catalogBook.id}-${index}`, false);
+            }
+            if (pool.size >= MAX_DISTRACTOR_POOL) break;
+          }
+        }
+      }
 
       const definitions = new Set([correct.definition.trim().toLocaleLowerCase()]);
+      const targetRoots = stripAffixes(target.word);
+      const targetBigrams = bigrams(target.word);
       const ranked = [...pool.values()]
         .map((candidate) => ({ candidate, option: asOption(candidate.entry, candidate.wordId) }))
         .filter((item): item is { candidate: { entry: StudyWordEntry; wordId: string; local: boolean }; option: StudyChoiceOption } => {
@@ -1706,7 +1781,7 @@ export abstract class BaseStore implements StudyStore {
         })
         .map((item) => ({
           ...item,
-          score: lexicalSimilarity(target.word, item.candidate.entry.word) + (item.candidate.local ? 4 : 0),
+          score: lexicalSimilarityWithPrecomputed(target.word, targetRoots, targetBigrams, item.candidate.entry.word) + (item.candidate.local ? 4 : 0),
         }))
         .sort((left, right) => right.score - left.score || left.option.word.localeCompare(right.option.word))
         .slice(0, 3)

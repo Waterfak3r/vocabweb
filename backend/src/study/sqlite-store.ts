@@ -3,7 +3,23 @@ import { dirname, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { createAccountAvatar, decodeAccountAvatar } from "../account-avatar.js";
 import { BaseStore, completedReviewLanes, type StudyResourceLimits, type StudyRoundSelectionContext } from "./store.js";
-import { day, EMPTY, ladderEventLevels, migrate, reviewDue, reviewLane, type State, type WordLadderState } from "./ladder.js";
+import {
+  clone,
+  day,
+  DEFAULT_WORDBOOK_STUDY_PREFERENCES,
+  EMPTY,
+  ladderEventLevels,
+  ladderOf,
+  migrate,
+  queueItem,
+  replayLadder,
+  reviewDue,
+  reviewLane,
+  reviewScheduleOf,
+  shiftDay,
+  type State,
+  type WordLadderState,
+} from "./ladder.js";
 import {
   createPrivateStateSchema,
   loadPrivateClients,
@@ -12,7 +28,26 @@ import {
   STUDY_STATE_GENERATION_KEY,
   syncPrivateClients,
 } from "./sqlite-private-state.js";
-import type { AccountAvatar, AccountAvatarInput, AccountUser, CatalogContribution, CatalogRevision, CatalogWordbook } from "./types.js";
+import type {
+  AccountAvatar,
+  AccountAvatarInput,
+  AccountUser,
+  CatalogContribution,
+  CatalogRevision,
+  CatalogWordbook,
+  LearningEvent,
+  LevelCounts,
+  MyWordbook,
+  MyWordbookCard,
+  MyWordbookWordsPage,
+  MyWordbookWordsQuery,
+  StudyDashboard,
+  StudyRound,
+  StudyWordEntry,
+  WordbookProgress,
+  WordbookWord,
+  WordLevel,
+} from "./types.js";
 
 type SqliteStoreOptions = {
   now?: () => Date;
@@ -31,12 +66,6 @@ type UserRow = {
   avatar_version: string | null;
 };
 type AvatarRow = { mime_type: AccountAvatar["mimeType"]; data: Buffer; version: string; updated_at: string };
-type SessionRow = {
-  token_hash: string;
-  user_id: string;
-  expires_at: string;
-  created_at: string;
-};
 type JsonRow = { data_json: string };
 type StudyStateRow = {
   wordbook_word_id: string;
@@ -49,6 +78,31 @@ type StudyStateRow = {
   ease_factor: number;
   relearning: 0 | 1;
 };
+type SessionUserRow = UserRow & { expires_at: string };
+type WordPageRow = {
+  id: string;
+  added_at: string;
+  entry_json: string;
+  override_json: string | null;
+  level: WordLadderState["level"] | null;
+  level_reached_at: string | null;
+  last_studied_at: string | null;
+  recognition_streak: WordLadderState["recognitionStreak"] | null;
+  review_interval_days: number | null;
+  next_review_at: string | null;
+  ease_factor: number | null;
+  relearning: 0 | 1 | null;
+};
+type ActiveRoundRow = {
+  id: string;
+  mode: StudyRound["mode"];
+  scope: StudyRound["scope"];
+  updated_at: string;
+  remaining_words: number;
+};
+
+const EMPTY_LADDER_MAP = new Map<string, WordLadderState>();
+const DEFAULT_LADDER_STATE = ladderOf(EMPTY_LADDER_MAP, "");
 
 const LEGACY_IMPORT_KEY = "legacy_json_import_v1";
 class StaleStudyStateError extends Error {
@@ -107,6 +161,7 @@ export class SqliteStudyStore extends BaseStore {
   private readonly legacyJsonFile?: string;
   private database?: Database.Database;
   private studyGeneration?: number;
+  private initialized = false;
 
   constructor(databaseFile: string, options: SqliteStoreOptions = {}) {
     super(options.now, options.limits);
@@ -118,17 +173,26 @@ export class SqliteStudyStore extends BaseStore {
     this.database?.close();
     this.database = undefined;
     this.studyGeneration = undefined;
+    this.initialized = false;
     this.clearCachedState();
+  }
+
+  private async ensureInitialized(): Promise<Database.Database> {
+    const db = await this.open();
+    if (!this.initialized) {
+      await this.importLegacyJsonIfNeeded(db);
+      migratePrivateStateIfNeeded(db);
+      migrateImportDraftEntriesIfNeeded(db);
+      this.initialized = true;
+    }
+    return db;
   }
 
   async checkHealth(): Promise<void> {
     await this.serialize(async () => {
-      const db = await this.open();
+      const db = await this.ensureInitialized();
       // Readiness owns the one-time upgrade so traffic is not declared ready while
       // a legacy private-state document still needs a long write transaction.
-      await this.importLegacyJsonIfNeeded(db);
-      migratePrivateStateIfNeeded(db);
-      migrateImportDraftEntriesIfNeeded(db);
       await this.refreshBeforeOperation();
       await this.warmCachedState();
       db.prepare("SELECT 1 AS ready").get();
@@ -141,6 +205,576 @@ export class SqliteStudyStore extends BaseStore {
     const destination = resolve(destinationFile);
     await mkdir(dirname(destination), { recursive: true });
     await db.backup(destination);
+  }
+
+  override async getUserByUsername(username: string): Promise<AccountUser | null> {
+    return await this.serialize(async () => {
+      const db = await this.ensureInitialized();
+      const row = db.prepare(`
+        SELECT u.id, u.username, u.password_hash, u.client_id, u.role, u.created_at,
+               a.version AS avatar_version
+        FROM users u
+        LEFT JOIN user_avatars a ON a.user_id = u.id
+        WHERE u.username = ? COLLATE NOCASE
+      `).get(username) as UserRow | undefined;
+      return row ? userFromRow(row) : null;
+    });
+  }
+
+  override async getUserById(id: string): Promise<AccountUser | null> {
+    return await this.serialize(async () => {
+      const db = await this.ensureInitialized();
+      const row = db.prepare(`
+        SELECT u.id, u.username, u.password_hash, u.client_id, u.role, u.created_at,
+               a.version AS avatar_version
+        FROM users u
+        LEFT JOIN user_avatars a ON a.user_id = u.id
+        WHERE u.id = ?
+      `).get(id) as UserRow | undefined;
+      return row ? userFromRow(row) : null;
+    });
+  }
+
+  override async getUserByClientId(clientId: string): Promise<AccountUser | null> {
+    return await this.serialize(async () => {
+      const db = await this.ensureInitialized();
+      const row = db.prepare(`
+        SELECT u.id, u.username, u.password_hash, u.client_id, u.role, u.created_at,
+               a.version AS avatar_version
+        FROM users u
+        LEFT JOIN user_avatars a ON a.user_id = u.id
+        WHERE u.client_id = ?
+      `).get(clientId) as UserRow | undefined;
+      return row ? userFromRow(row) : null;
+    });
+  }
+
+  override async createSession(tokenHash: string, userId: string, expiresAt: string): Promise<void> {
+    await this.serialize(async () => {
+      const db = await this.ensureInitialized();
+      const nowIso = this.now().toISOString();
+      const write = db.transaction(() => {
+        db.prepare("DELETE FROM sessions WHERE token_hash = ? OR expires_at <= ?").run(tokenHash, nowIso);
+        db.prepare(`
+          INSERT INTO sessions(token_hash, user_id, expires_at, created_at)
+          VALUES (?, ?, ?, ?)
+        `).run(tokenHash, userId, expiresAt, nowIso);
+      });
+      write.immediate();
+    });
+  }
+
+  override async getSession(tokenHash: string, now: Date): Promise<{ user: AccountUser; expiresAt: string } | null> {
+    return await this.serialize(async () => {
+      const db = await this.ensureInitialized();
+      const row = db.prepare(`
+        SELECT s.expires_at,
+               u.id, u.username, u.password_hash, u.client_id, u.role, u.created_at,
+               a.version AS avatar_version
+        FROM sessions s
+        JOIN users u ON u.id = s.user_id
+        LEFT JOIN user_avatars a ON a.user_id = u.id
+        WHERE s.token_hash = ?
+      `).get(tokenHash) as SessionUserRow | undefined;
+      if (!row) return null;
+      if (Date.parse(row.expires_at) <= now.getTime()) {
+        db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+        return null;
+      }
+      return { user: userFromRow(row), expiresAt: row.expires_at };
+    });
+  }
+
+  override async deleteSession(tokenHash: string): Promise<void> {
+    await this.serialize(async () => {
+      const db = await this.ensureInitialized();
+      db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+    });
+  }
+
+  override async updateUserPassword(
+    userId: string,
+    passwordHash: string,
+    keepSessionTokenHash: string,
+  ): Promise<AccountUser | null> {
+    return await this.serialize(async () => {
+      const db = await this.ensureInitialized();
+      let updated: UserRow | undefined;
+      let nextGeneration = this.readStudyGeneration(db);
+      const write = db.transaction(() => {
+        const row = db.prepare(`
+          SELECT u.id, u.username, u.password_hash, u.client_id, u.role, u.created_at,
+                 a.version AS avatar_version
+          FROM users u
+          LEFT JOIN user_avatars a ON a.user_id = u.id
+          WHERE u.id = ?
+        `).get(userId) as UserRow | undefined;
+        if (!row) return;
+        db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(passwordHash, userId);
+        db.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?").run(userId, keepSessionTokenHash);
+        nextGeneration = this.bumpStudyGeneration(db);
+        updated = { ...row, password_hash: passwordHash };
+      });
+      write.immediate();
+      if (!updated) return null;
+      this.studyGeneration = nextGeneration;
+      this.clearCachedState();
+      return userFromRow(updated);
+    });
+  }
+
+  private readBookLevelCounts(db: Database.Database, clientId: string, wordbookId: string): {
+    levelCounts: LevelCounts;
+    totalWordCount: number;
+  } {
+    const totalWordCount = (db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM wordbook_words
+      WHERE client_id = ? AND wordbook_id = ? AND deleted_at IS NULL
+    `).get(clientId, wordbookId) as { count: number }).count;
+    const levelCounts: LevelCounts = { l0: totalWordCount, l1: 0, l2: 0, l3: 0, l4: 0 };
+    if (totalWordCount > 0) {
+      const studiedRows = db.prepare(`
+        SELECT s.level, COUNT(*) AS count
+        FROM study_states s
+        JOIN wordbook_words w
+          ON w.client_id = s.client_id
+          AND w.wordbook_id = s.wordbook_id
+          AND w.id = s.wordbook_word_id
+          AND w.deleted_at IS NULL
+        WHERE s.client_id = ? AND s.wordbook_id = ? AND s.level > 0
+        GROUP BY s.level
+      `).all(clientId, wordbookId) as Array<{ level: WordLevel; count: number }>;
+      let studied = 0;
+      for (const row of studiedRows) {
+        levelCounts[`l${row.level}` as keyof LevelCounts] = row.count;
+        studied += row.count;
+      }
+      levelCounts.l0 = Math.max(0, totalWordCount - studied);
+    }
+    return { levelCounts, totalWordCount };
+  }
+
+  override async listWordPage(
+    clientId: string,
+    id: string,
+    query: MyWordbookWordsQuery,
+  ): Promise<MyWordbookWordsPage | null> {
+    return await this.serialize(async () => {
+      const db = await this.ensureInitialized();
+      const exists = db.prepare(
+        "SELECT 1 FROM wordbooks WHERE client_id = ? AND id = ? AND deleted_at IS NULL",
+      ).get(clientId, id);
+      if (!exists) return null;
+
+      const { levelCounts, totalWordCount } = this.readBookLevelCounts(db, clientId, id);
+
+      const toWordAndState = (row: WordPageRow) => {
+        const entry = JSON.parse(row.override_json ?? row.entry_json) as StudyWordEntry;
+        const word: WordbookWord = { ...entry, id: row.id, addedAt: row.added_at };
+        const state: WordLadderState = row.level === null
+          ? DEFAULT_LADDER_STATE
+          : stateFromRow({
+            wordbook_word_id: row.id,
+            level: row.level,
+            level_reached_at: row.level_reached_at,
+            last_studied_at: row.last_studied_at,
+            recognition_streak: row.recognition_streak ?? 0,
+            review_interval_days: row.review_interval_days ?? 0,
+            next_review_at: row.next_review_at,
+            ease_factor: row.ease_factor ?? DEFAULT_LADDER_STATE.easeFactor,
+            relearning: row.relearning ?? 0,
+          });
+        return { word, state };
+      };
+
+      const normalized = query.q?.toLowerCase();
+      const levelFilterSql = query.level !== undefined ? " AND COALESCE(s.level, 0) = ?" : "";
+      const baseFrom = `
+        SELECT w.id, w.added_at, e.data_json AS entry_json, w.override_json,
+               s.level, s.level_reached_at, s.last_studied_at,
+               s.recognition_streak, s.review_interval_days, s.next_review_at,
+               s.ease_factor, s.relearning
+        FROM wordbook_words w
+        JOIN dictionary_entries e ON e.id = w.entry_id
+        LEFT JOIN study_states s
+          ON s.client_id = w.client_id
+          AND s.wordbook_id = w.wordbook_id
+          AND s.wordbook_word_id = w.id
+        WHERE w.client_id = ? AND w.wordbook_id = ? AND w.deleted_at IS NULL
+        ${levelFilterSql}
+      `;
+
+      if (!normalized) {
+        const total = query.level !== undefined
+          ? levelCounts[`l${query.level}` as keyof LevelCounts]
+          : totalWordCount;
+        const totalPages = Math.max(1, Math.ceil(total / query.pageSize));
+        const page = Math.min(query.page, totalPages);
+        const offset = (page - 1) * query.pageSize;
+        const params: unknown[] = query.level !== undefined
+          ? [clientId, id, query.level, query.pageSize, offset]
+          : [clientId, id, query.pageSize, offset];
+        const rows = db.prepare(`${baseFrom} ORDER BY w.position LIMIT ? OFFSET ?`).all(...params) as WordPageRow[];
+        return {
+          items: rows.map((row) => {
+            const { word, state } = toWordAndState(row);
+            return queueItem(word, state);
+          }),
+          total,
+          page,
+          pageSize: query.pageSize,
+          totalPages,
+          totalWordCount,
+          levelCounts,
+        };
+      }
+
+      const params: unknown[] = query.level !== undefined ? [clientId, id, query.level] : [clientId, id];
+      let prefilterSql = "";
+      if (!normalized.includes(" ") && !normalized.includes('"') && !normalized.includes("\\")) {
+        const isAscii = /^[\x20-\x7e]+$/.test(normalized);
+        if (isAscii) {
+          const escaped = normalized.replace(/[\\%_]/g, "\\$&");
+          prefilterSql = " AND (w.normalized_word LIKE ? ESCAPE '\\' OR COALESCE(w.override_json, e.data_json) LIKE ? ESCAPE '\\')";
+          params.push(`%${escaped}%`, `%${escaped}%`);
+        } else {
+          prefilterSql = " AND instr(COALESCE(w.override_json, e.data_json), ?) > 0";
+          params.push(normalized);
+        }
+      }
+      const rows = db.prepare(`${baseFrom}${prefilterSql} ORDER BY w.position`).all(...params) as WordPageRow[];
+      const matching = rows
+        .map(toWordAndState)
+        .filter(({ word }) => [
+          word.word,
+          word.phonetic,
+          word.zhMeaning,
+          ...word.meanings.flatMap((meaning) => [meaning.pos, meaning.definition, meaning.example]),
+        ].filter(Boolean).join(" ").toLowerCase().includes(normalized));
+      const total = matching.length;
+      const totalPages = Math.max(1, Math.ceil(total / query.pageSize));
+      const page = Math.min(query.page, totalPages);
+      const start = (page - 1) * query.pageSize;
+      return {
+        items: matching.slice(start, start + query.pageSize).map(({ word, state }) => queueItem(word, state)),
+        total,
+        page,
+        pageSize: query.pageSize,
+        totalPages,
+        totalWordCount,
+        levelCounts,
+      };
+    });
+  }
+
+  override async getDashboard(clientId: string, id: string): Promise<StudyDashboard | null> {
+    return await this.serialize(async () => {
+      const db = await this.ensureInitialized();
+      const bookRow = db.prepare(
+        "SELECT data_json FROM wordbooks WHERE client_id = ? AND id = ? AND deleted_at IS NULL",
+      ).get(clientId, id) as { data_json: string } | undefined;
+      if (!bookRow) return null;
+
+      const bookMeta = JSON.parse(bookRow.data_json) as Omit<MyWordbook, "words">;
+      const now = this.now();
+      const nowIso = now.toISOString();
+      const today = day(now);
+      const schedule = reviewScheduleOf(bookMeta);
+      const preferences = clone(bookMeta.studyPreferences ?? DEFAULT_WORDBOOK_STUDY_PREFERENCES);
+
+      const { levelCounts: levels, totalWordCount: wordCount } = this.readBookLevelCounts(db, clientId, id);
+      const percent = wordCount
+        ? Math.round(((levels.l1 * 0.25 + levels.l2 * 0.5 + levels.l3 * 0.75 + levels.l4) / wordCount) * 100)
+        : 0;
+      const bookProgress: WordbookProgress = {
+        mastered: levels.l3 + levels.l4,
+        learning: levels.l1,
+        review: levels.l2,
+        unstudied: levels.l0,
+        percent,
+        levels,
+      };
+
+      const dueRows = db.prepare(`
+        SELECT s.wordbook_word_id, s.level, s.level_reached_at, s.last_studied_at,
+               s.recognition_streak, s.review_interval_days, s.next_review_at,
+               s.ease_factor, s.relearning
+        FROM study_states s
+        JOIN wordbook_words w
+          ON w.client_id = s.client_id
+          AND w.wordbook_id = s.wordbook_id
+          AND w.id = s.wordbook_word_id
+          AND w.deleted_at IS NULL
+        WHERE s.client_id = ?
+          AND s.wordbook_id = ?
+          AND s.level > 0
+          AND (s.next_review_at <= ? OR s.next_review_at IS NULL)
+      `).all(clientId, id, nowIso) as StudyStateRow[];
+      const reviewBreakdown = { protected: 0, regular: 0, backlog: 0, scheduled: 0 };
+      let finalCheckDue = 0;
+      for (const row of dueRows) {
+        const state = stateFromRow(row);
+        const lane = reviewLane(state, now, schedule);
+        if (lane) reviewBreakdown[lane] += 1;
+        if (state.level === 3 && reviewDue(state, now, schedule)) finalCheckDue += 1;
+      }
+
+      const activeRounds = (db.prepare(`
+        SELECT r.id, r.mode, r.scope, r.updated_at,
+               COUNT(DISTINCT t.wordbook_word_id) AS remaining_words
+        FROM study_rounds r
+        JOIN study_round_tasks t
+          ON t.client_id = r.client_id
+          AND t.round_id = r.id
+        WHERE r.client_id = ?
+          AND r.wordbook_id = ?
+          AND r.completed_at IS NULL
+          AND r.expires_at > ?
+        GROUP BY r.id, r.position
+        HAVING remaining_words > 0
+        ORDER BY r.position
+      `).all(clientId, id, nowIso) as ActiveRoundRow[]).map((row) => ({
+        id: row.id,
+        mode: row.mode,
+        scope: row.scope,
+        remainingWords: row.remaining_words,
+        updatedAt: row.updated_at,
+      }));
+
+      // Aggregate distinct studied words per local calendar day directly in SQLite.
+      const streakCutoffIso = shiftDay(now, -367).toISOString();
+      const dayCountRows = db.prepare(`
+        SELECT date(occurred_at, 'localtime') AS local_day, COUNT(DISTINCT wordbook_word_id) AS count
+        FROM study_events
+        WHERE client_id = ? AND wordbook_id = ? AND kind <> 'mark' AND occurred_at >= ?
+        GROUP BY local_day
+      `).all(clientId, id, streakCutoffIso) as Array<{ local_day: string; count: number }>;
+      const countByDay = new Map(dayCountRows.map((row) => [row.local_day, row.count]));
+      const calendar = Array.from({ length: 7 }, (_, index) => {
+        const date = day(shiftDay(now, index - 6));
+        const amount = countByDay.get(date) ?? 0;
+        return { date, count: amount, active: amount > 0 };
+      });
+      let streak = 0;
+      for (let offset = 0; offset < 365; offset += 1) {
+        if (!(countByDay.get(day(shiftDay(now, -offset))) ?? 0)) break;
+        streak += 1;
+      }
+
+      const weekStartLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 0, 0, 0, 0);
+      const todayStartLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      const tomorrowStartLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+      const weekStartIso = weekStartLocal.toISOString();
+      const todayStartIso = todayStartLocal.toISOString();
+      const tomorrowStartIso = tomorrowStartLocal.toISOString();
+
+      type WeekEventLiteRow = {
+        id: string;
+        wordbook_word_id: string;
+        kind: LearningEvent["kind"];
+        occurred_at: string;
+        verdict: string | null;
+        correct: number | null;
+        has_prior: 0 | 1;
+      };
+      const weekRows = db.prepare(`
+        SELECT e.id, e.wordbook_word_id, e.kind, e.occurred_at,
+               json_extract(e.data_json, '$.verdict') AS verdict,
+               json_extract(e.data_json, '$.correct') AS correct,
+               CASE
+                 WHEN e.kind = 'new' AND COALESCE(json_extract(e.data_json, '$.verdict'), 'know') = 'know'
+                 THEN EXISTS (
+                   SELECT 1 FROM study_events p
+                   WHERE p.client_id = e.client_id
+                     AND p.wordbook_id = e.wordbook_id
+                     AND p.wordbook_word_id = e.wordbook_word_id
+                     AND (p.occurred_at < e.occurred_at OR (p.occurred_at = e.occurred_at AND p.sequence < e.sequence))
+                 )
+                 ELSE 0
+               END AS has_prior
+        FROM study_events e
+        WHERE e.client_id = ? AND e.wordbook_id = ? AND e.kind <> 'mark'
+          AND e.occurred_at >= ? AND e.occurred_at < ?
+        ORDER BY e.sequence
+      `).all(clientId, id, weekStartIso, tomorrowStartIso) as WeekEventLiteRow[];
+
+      const recentEvents = (db.prepare(`
+        SELECT data_json
+        FROM study_events
+        WHERE client_id = ? AND wordbook_id = ?
+          AND NOT (kind = 'mark' AND json_extract(data_json, '$.retainedState') IS NOT NULL)
+        ORDER BY occurred_at DESC, sequence DESC
+        LIMIT 5
+      `).all(clientId, id) as JsonRow[]).map((row) => JSON.parse(row.data_json) as LearningEvent);
+
+      const todayNewIds = new Set<string>();
+      const weekNewIds = new Set<string>();
+      const weekReviewIds = new Set<string>();
+      const weekDictationIds = new Set<string>();
+      const todayDictationIds = new Set<string>();
+      const replayWordIds = new Set<string>(recentEvents.map((event) => event.wordId));
+      const todayFlashcardKnowWordIds = new Set<string>();
+
+      for (const row of weekRows) {
+        const isToday = row.occurred_at >= todayStartIso && row.occurred_at < tomorrowStartIso;
+        if (row.kind === "new" && row.verdict !== "unknown" && row.verdict !== "vague") {
+          if (row.has_prior === 0) {
+            // First event ever for this word with verdict "know" (or legacy omitted) always lands at L1.
+            weekNewIds.add(row.wordbook_word_id);
+            if (isToday) todayNewIds.add(row.wordbook_word_id);
+          } else {
+            replayWordIds.add(row.wordbook_word_id);
+          }
+        } else if (row.kind === "flashcard") {
+          weekReviewIds.add(row.wordbook_word_id);
+          if (isToday && row.verdict === "know") todayFlashcardKnowWordIds.add(row.wordbook_word_id);
+        } else if (row.kind === "dictation" && row.correct) {
+          weekDictationIds.add(row.wordbook_word_id);
+          if (isToday) todayDictationIds.add(row.wordbook_word_id);
+        }
+      }
+
+      // Only words with history before today (or a manual mark) can start today in a due review lane
+      // when learningDays >= 1 and lapseDays >= 1.
+      const flashcardReplayWordIds = new Set<string>();
+      if (todayFlashcardKnowWordIds.size > 0) {
+        if (schedule.learningDays >= 1 && schedule.lapseDays >= 1) {
+          const priorFlashWords = db.prepare(`
+            SELECT DISTINCT wordbook_word_id
+            FROM study_events
+            WHERE client_id = ? AND wordbook_id = ?
+              AND (occurred_at < ? OR kind = 'mark')
+          `).all(clientId, id, todayStartIso) as Array<{ wordbook_word_id: string }>;
+          for (const row of priorFlashWords) {
+            if (todayFlashcardKnowWordIds.has(row.wordbook_word_id)) {
+              flashcardReplayWordIds.add(row.wordbook_word_id);
+              replayWordIds.add(row.wordbook_word_id);
+            }
+          }
+        } else {
+          for (const wordId of todayFlashcardKnowWordIds) {
+            flashcardReplayWordIds.add(wordId);
+            replayWordIds.add(wordId);
+          }
+        }
+      }
+
+      const eventsByWord = new Map<string, LearningEvent[]>();
+      if (replayWordIds.size > 0) {
+        const allRows = replayWordIds.size > 64
+          ? (db.prepare(`
+              SELECT wordbook_word_id, data_json
+              FROM study_events
+              WHERE client_id = ? AND wordbook_id = ?
+              ORDER BY sequence
+            `).all(clientId, id) as Array<{ wordbook_word_id: string; data_json: string }>)
+          : (() => {
+            const ids = [...replayWordIds];
+            const placeholders = ids.map(() => "?").join(", ");
+            return db.prepare(`
+              SELECT wordbook_word_id, data_json
+              FROM study_events
+              WHERE client_id = ? AND wordbook_id = ? AND wordbook_word_id IN (${placeholders})
+              ORDER BY sequence
+            `).all(clientId, id, ...ids) as Array<{ wordbook_word_id: string; data_json: string }>;
+          })();
+        for (const row of allRows) {
+          if (!replayWordIds.has(row.wordbook_word_id)) continue;
+          let list = eventsByWord.get(row.wordbook_word_id);
+          if (!list) {
+            list = [];
+            eventsByWord.set(row.wordbook_word_id, list);
+          }
+          list.push(JSON.parse(row.data_json) as LearningEvent);
+        }
+      }
+
+      // Single pass per word computes event levelAfter AND today's completed review lanes.
+      const afterById = new Map<string, WordLevel>();
+      const completedLanes = {
+        protected: new Set<string>(),
+        regular: new Set<string>(),
+        backlog: new Set<string>(),
+      };
+
+      for (const [wordId, wordEvents] of eventsByWord) {
+        const ordered = wordEvents.length > 1
+          ? [...wordEvents].sort((left, right) => Date.parse(left.occurredAt) - Date.parse(right.occurredAt))
+          : wordEvents;
+        if (flashcardReplayWordIds.has(wordId)) {
+          const firstTodayFlashIdx = ordered.findIndex(
+            (event) => event.kind === "flashcard" && event.occurredAt >= todayStartIso && event.occurredAt < tomorrowStartIso,
+          );
+          if (firstTodayFlashIdx >= 0) {
+            const beforeFirst = ordered.slice(0, firstTodayFlashIdx);
+            const firstEvent = ordered[firstTodayFlashIdx]!;
+            const startingLane = reviewLane(replayLadder(beforeFirst, undefined, schedule), new Date(firstEvent.occurredAt), schedule);
+            if (startingLane) completedLanes[startingLane].add(wordId);
+          }
+        }
+        replayLadder(ordered, (event, level) => {
+          afterById.set(event.id, level);
+          if (event.kind === "new" && level === 1 && event.occurredAt >= weekStartIso && event.occurredAt < tomorrowStartIso) {
+            weekNewIds.add(wordId);
+            if (event.occurredAt >= todayStartIso) todayNewIds.add(wordId);
+          }
+        }, schedule);
+      }
+
+      const completedNew = todayNewIds.size;
+      const completedReview = new Set([
+        ...completedLanes.protected,
+        ...completedLanes.regular,
+        ...completedLanes.backlog,
+      ]).size;
+      const completedDictation = todayDictationIds.size;
+
+      const remainingBacklog = Math.max(0, preferences.plan.backlogReviews - completedLanes.backlog.size);
+      reviewBreakdown.scheduled = reviewBreakdown.protected
+        + reviewBreakdown.regular
+        + Math.min(reviewBreakdown.backlog, remainingBacklog);
+
+      const newAvailable = levels.l0;
+      const dictationAvailable = levels.l2 + levels.l3 + levels.l4;
+      const weekTotalIds = new Set([...weekNewIds, ...weekReviewIds, ...weekDictationIds]);
+
+      const { deletedAt: _deletedAt, ...cardRest } = bookMeta;
+      const wordbookCard: MyWordbookCard = {
+        ...clone(cardRest),
+        reviewSchedule: schedule,
+        wordCount,
+        progress: bookProgress,
+      };
+
+      return {
+        wordbook: wordbookCard,
+        todayPlan: {
+          new: {
+            target: Math.max(completedNew, Math.min(preferences.plan.newWords, completedNew + newAvailable)),
+            completed: completedNew,
+          },
+          review: { target: completedReview + reviewBreakdown.scheduled, completed: completedReview },
+          dictation: {
+            target: Math.max(completedDictation, Math.min(preferences.plan.dictation, completedDictation + dictationAvailable)),
+            completed: completedDictation,
+          },
+        },
+        recentActivity: recentEvents.map((event) => ({ ...event, levelAfter: afterById.get(event.id) ?? 0 as WordLevel })),
+        calendar,
+        week: {
+          newCount: weekNewIds.size,
+          reviewCount: weekReviewIds.size,
+          dictationCount: weekDictationIds.size,
+          total: weekTotalIds.size,
+        },
+        streakDays: streak,
+        reviewBreakdown,
+        activeRounds,
+        finalCheckDue,
+        updatedAt: bookMeta.updatedAt,
+      };
+    });
   }
 
   override async getUserAvatarByVersion(version: string): Promise<AccountAvatar | null> {
@@ -347,10 +981,7 @@ export class SqliteStudyStore extends BaseStore {
   }
 
   protected async load(): Promise<State> {
-    const db = await this.open();
-    await this.importLegacyJsonIfNeeded(db);
-    migratePrivateStateIfNeeded(db);
-    migrateImportDraftEntriesIfNeeded(db);
+    const db = await this.ensureInitialized();
 
     const readSnapshot = db.transaction(() => {
       const clients = loadPrivateClients(db);
@@ -360,13 +991,8 @@ export class SqliteStudyStore extends BaseStore {
       FROM users u
       LEFT JOIN user_avatars a ON a.user_id = u.id
       `).all() as UserRow[]).map(userFromRow);
-      const sessions = (db.prepare("SELECT token_hash, user_id, expires_at, created_at FROM sessions").all() as SessionRow[])
-        .map((row) => ({
-          tokenHash: row.token_hash,
-          userId: row.user_id,
-          expiresAt: row.expires_at,
-          createdAt: row.created_at,
-        }));
+      // Sessions are read and mutated directly against SQLite to avoid cloning the
+      // full compatibility snapshot on login/logout.
       const catalog = (db.prepare("SELECT data_json FROM catalog").all() as JsonRow[])
         .map((row) => JSON.parse(row.data_json) as CatalogWordbook);
       const revisions = (db.prepare("SELECT data_json FROM catalog_revisions").all() as JsonRow[])
@@ -374,7 +1000,7 @@ export class SqliteStudyStore extends BaseStore {
       const contributions = (db.prepare("SELECT data_json FROM catalog_contributions").all() as JsonRow[])
         .map((row) => JSON.parse(row.data_json) as CatalogContribution);
 
-      return migrate({ version: 6, catalog, revisions, contributions, clients, users, userAvatars: {}, sessions });
+      return migrate({ version: 6, catalog, revisions, contributions, clients, users, userAvatars: {}, sessions: [] });
     });
     return readSnapshot();
   }
@@ -392,7 +1018,6 @@ export class SqliteStudyStore extends BaseStore {
       if (before.catalog !== state.catalog) this.syncCatalog(db, before, state);
       if (before.revisions !== state.revisions) this.syncRevisions(db, before, state);
       if (before.contributions !== state.contributions) this.syncContributions(db, before, state);
-      if (before.sessions !== state.sessions) this.syncSessions(db, before, state);
       const changesAfter = (db.prepare("SELECT total_changes() AS count").get() as { count: number }).count;
       if (changesAfter > changesBefore) nextGeneration = this.bumpStudyGeneration(db);
     });
