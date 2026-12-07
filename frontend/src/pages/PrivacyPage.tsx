@@ -19,7 +19,7 @@ export function PrivacyPage() {
     <section className="sources-page privacy-page" aria-labelledby="privacy-title">
       <p className="marginal">PRIVACY</p>
       <h1 id="privacy-title">隐私与数据说明</h1>
-      <p>本页说明 WeCreate Vocab 在提供查词、词书、学习记录和社区功能时处理的数据。最后更新：2026 年 8 月 8 日。</p>
+      <p>本页说明 WeCreate Vocab 在提供查词、词书、学习记录和社区功能时处理的数据。最后更新：2026 年 12 月 7 日。</p>
 
       <article>
         <h2>账号与学习数据</h2>
@@ -30,6 +30,7 @@ export function PrivacyPage() {
       <article>
         <h2>搜索、社区与保留期限</h2>
         <p>成功查询的单词会保存最多 30 天，用于生成不含账号和 IP 的热门词统计。详细学习事件保留约 90 天，之后仅保留维持等级与复习计划所需的汇总状态；登录会话最长 30 天。留言中的可选联系方式仅管理员可见，账号注销时会被移除。</p>
+        <p>服务器会记录页面访问日志（时间、路径、浏览器标识、来源网址和截断到网段的 IP），保留约 45 天，用于排查故障和了解搜索引擎与 AI 爬虫的访问情况。</p>
       </article>
 
       <article>
