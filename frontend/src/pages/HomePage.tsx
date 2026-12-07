@@ -4,7 +4,6 @@ import { WordResultCard } from '../components/word/WordResultCard'
 import { EmptyState } from '../components/ui/EmptyState'
 import { InkRule } from '../components/ui/InkRule'
 import { Button } from '../components/ui/Button'
-import { HomeProductGuide } from '../components/home/HomeProductGuide'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useWordLookup } from '../hooks/useWordLookup'
 import { useWordSuggestions } from '../hooks/useWordSuggestions'
@@ -423,8 +422,6 @@ export function HomePage() {
           </section>
         </aside>
       </div>
-
-      <HomeProductGuide />
     </section>
   )
 }

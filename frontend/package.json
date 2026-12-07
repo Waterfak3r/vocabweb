@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "notices:build": "node scripts/generate-third-party-notices.mjs",
-    "build": "npm run notices:build && tsc -b && vite build && node scripts/generate-seo-pages.mjs",
+    "build": "npm run notices:build && tsc -b && vite build",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run",
     "preview": "vite preview"

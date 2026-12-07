@@ -1,5 +1,4 @@
-// Mark JS availability and restore the saved visual style before React paints.
-document.documentElement.dataset.js = '1'
+// Restore the saved visual style before React paints.
 try {
   const rawTheme = localStorage.getItem('vocab-ielts:theme:v1')
   let savedTheme = rawTheme
