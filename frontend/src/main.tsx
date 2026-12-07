@@ -20,6 +20,7 @@ import './styles/collaboration.css'
 import './styles/workspace.css'
 import './styles/account.css'
 import './styles/messages.css'
+import './styles/seo-guide.css'
 
 // A redeploy invalidates old hashed chunk names a stale tab still references;
 // reloading once picks up the new manifest instead of a dead lazy route.
