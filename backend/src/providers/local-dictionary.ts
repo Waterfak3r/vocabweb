@@ -141,7 +141,9 @@ export class SqliteLocalDictionaryProvider implements WordProvider, WordSuggesti
     if (chinese) {
       let rows: SuggestionRow[];
       const zhExpr = chineseFtsQuery(query);
-      if (queries.zhFts && zhExpr) {
+      if (!zhExpr) {
+        rows = [];
+      } else if (queries.zhFts) {
         rows = queries.zhFts.all(zhExpr, query, query, query, limit) as SuggestionRow[];
       } else {
         rows = queries.zhFallback.all(query, query, query, limit) as SuggestionRow[];

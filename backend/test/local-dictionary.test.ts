@@ -186,6 +186,7 @@ test("indexed v6 dictionary serves prefix, contains, and Chinese suggestions wit
     { word: "resilience", zhMeaning: "恢复力；弹性", kind: "word" },
   ]);
   assert.deepEqual(await provider.suggest("水", 8), []);
+  assert.deepEqual(await provider.suggest("放 弃", 8), []);
   // Second call hits LRU cache with identical results.
   assert.deepEqual(await provider.suggest("放弃", 8), [
     { word: "abandon", zhMeaning: "vt. 放弃, 抛弃", kind: "word" },
