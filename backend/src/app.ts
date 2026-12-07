@@ -1988,6 +1988,7 @@ export function createApp(options: CreateAppOptions = {}) {
     // express res.sendFile requires an absolute path; resolve against cwd if relative.
     const staticRoot = path.resolve(staticDir);
     const indexHtmlPath = path.resolve(staticRoot, "index.html");
+    const appShellHtmlPath = path.resolve(staticRoot, "app.html");
     const notFoundHtmlPath = path.resolve(staticRoot, "404.html");
     const staticRouteHtmlFiles: Record<string, string> = {
       "/": indexHtmlPath,
@@ -1999,11 +2000,13 @@ export function createApp(options: CreateAppOptions = {}) {
       "/sources": path.resolve(staticRoot, "sources", "index.html"),
       "/privacy": path.resolve(staticRoot, "privacy", "index.html"),
     };
-    const isDynamicSpaRoute = (normalizedPath: string): boolean =>
-      normalizedPath === "/flashcards"
-      || normalizedPath === "/dictation"
-      || /^\/marketplace\/[A-Za-z0-9_-]+$/.test(normalizedPath)
-      || /^\/marketplace\/[A-Za-z0-9_-]+\/(?:contributions|revisions)\/[A-Za-z0-9_-]+$/.test(normalizedPath);
+    const isDynamicSpaRoute = (normalizedPath: string): boolean => {
+      const lower = normalizedPath.toLowerCase();
+      return lower === "/flashcards"
+        || lower === "/dictation"
+        || /^\/marketplace\/[A-Za-z0-9_-]+$/i.test(normalizedPath)
+        || /^\/marketplace\/[A-Za-z0-9_-]+\/(?:contributions|revisions)\/[A-Za-z0-9_-]+$/i.test(normalizedPath);
+    };
 
     app.use(
       express.static(staticDir, {
@@ -2025,13 +2028,14 @@ export function createApp(options: CreateAppOptions = {}) {
 
     // SPA deep-link routing + real HTTP 404 for unknown paths. Registered as a
     // plain middleware (Express 5 / path-to-regexp v8 rejects bare "*" wildcards).
-    // Known frontend routes serve their pre-rendered route HTML (or index.html
-    // fallback in minimal fixtures); unknown paths return HTTP 404 with 404.html
-    // so crawlers see a real 404 while browsers still mount the SPA 404 screen.
+    // Known static routes serve their pre-rendered route HTML (or index.html
+    // fallback in minimal fixtures); dynamic routes serve the neutral app.html
+    // shell without homepage canonical/JSON-LD; unknown paths return HTTP 404
+    // with 404.html so crawlers see a real 404 while browsers mount NotFoundPage.
     app.use((request, response, next) => {
       if ((request.method === "GET" || request.method === "HEAD") && !request.path.startsWith("/api")) {
         const normalizedPath = request.path.length > 1 ? request.path.replace(/\/+$/, "") || "/" : "/";
-        const mappedHtml = staticRouteHtmlFiles[normalizedPath];
+        const mappedHtml = staticRouteHtmlFiles[normalizedPath.toLowerCase()];
         response.setHeader("Cache-Control", "no-cache");
         if (mappedHtml) {
           const target = existsSync(mappedHtml) ? mappedHtml : indexHtmlPath;
@@ -2041,7 +2045,8 @@ export function createApp(options: CreateAppOptions = {}) {
           return;
         }
         if (isDynamicSpaRoute(normalizedPath)) {
-          response.sendFile(indexHtmlPath, (error) => {
+          const target = existsSync(appShellHtmlPath) ? appShellHtmlPath : indexHtmlPath;
+          response.sendFile(target, (error) => {
             if (error) next(error);
           });
           return;

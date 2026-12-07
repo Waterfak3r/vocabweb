@@ -160,11 +160,34 @@ function buildHeadTags(routePath) {
   return lines.map((line) => `    ${line}`).join("\n");
 }
 
+function buildDynamicShellHeadTags() {
+  const description = routes["/"].description;
+  const lines = [
+    `<title>${escapeHtml(site.name)}</title>`,
+    `<meta name="description" content="${escapeHtml(description)}" />`,
+    `<meta name="author" content="${escapeHtml(site.authorName)}" />`,
+    `<meta name="robots" content="index, follow" />`,
+    `<link rel="alternate" type="text/plain" href="/llms.txt" title="LLMs.txt" />`,
+    `<meta property="og:type" content="website" />`,
+    `<meta property="og:site_name" content="${escapeHtml(site.name)}" />`,
+    `<meta property="og:locale" content="zh_CN" />`,
+    `<meta property="og:title" content="${escapeHtml(site.name)}" />`,
+    `<meta property="og:description" content="${escapeHtml(description)}" />`,
+    `<meta property="og:image" content="${escapeHtml(site.ogImage)}" />`,
+    `<meta property="og:image:alt" content="${escapeHtml(site.ogImageAlt)}" />`,
+    `<meta name="twitter:card" content="summary" />`,
+    `<meta name="twitter:title" content="${escapeHtml(site.name)}" />`,
+    `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
+    `<meta name="twitter:image" content="${escapeHtml(site.ogImage)}" />`,
+  ];
+  return lines.map((line) => `    ${line}`).join("\n");
+}
+
 function renderStaticShell(innerHtml) {
   return [
-    `<div class="app-shell">`,
+    `<div class="seo-static-fallback app-shell">`,
     `  <header class="site-header">`,
-    `    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">W</span><span class="brand-name">${escapeHtml(site.name)}（WeCreate Vocab）</span></a>`,
+    `    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">W</span><span class="brand-name">${escapeHtml(site.name)}</span></a>`,
     `    <nav class="main-nav" aria-label="主导航">`,
     `      <a class="nav-link" href="/">查词</a>`,
     `      <a class="nav-link" href="/marketplace">单词广场</a>`,
@@ -206,10 +229,10 @@ function renderHomeStaticBody() {
   return renderStaticShell(
     [
       `    <section class="page" aria-labelledby="home-title">`,
-      `      <div class="home-lede"><div class="home-copy">`,
-      `        <h1 class="home-title" id="home-title">${escapeHtml(site.name)} — ${escapeHtml(homeGuide.title)}</h1>`,
-      `        <p class="home-subtitle">查词、收藏、复习，按你的节奏来</p>`,
-      `      </div></div>`,
+      `      <div>`,
+      `        <h1 class="seo-static-title" id="home-title">${escapeHtml(site.name)} — ${escapeHtml(homeGuide.title)}</h1>`,
+      `        <p class="seo-static-subtitle">查词、收藏、复习，按你的节奏来</p>`,
+      `      </div>`,
       `      <section class="home-product-guide" aria-labelledby="home-guide-title">`,
       `        <div class="home-guide-intro">`,
       `          <p class="home-guide-eyebrow">${escapeHtml(homeGuide.eyebrow)}</p>`,
@@ -275,6 +298,14 @@ function applyTemplate(baseHtml, routePath) {
     .replace(rootMarker, () => `<div id="root">\n${staticBody}\n    </div>`);
 }
 
+function applyDynamicShellTemplate(baseHtml) {
+  const headMarker = /<!-- SEO_HEAD_START -->[\s\S]*?<!-- SEO_HEAD_END -->/;
+  if (!headMarker.test(baseHtml)) {
+    throw new Error("Missing <!-- SEO_HEAD_START --> ... <!-- SEO_HEAD_END --> markers in dist/index.html");
+  }
+  return baseHtml.replace(headMarker, () => buildDynamicShellHeadTags());
+}
+
 function buildRobotsTxt() {
   const userAgents = [
     "GPTBot",
@@ -293,10 +324,19 @@ function buildRobotsTxt() {
     "Baiduspider",
     "*",
   ];
-  const blocks = userAgents.map(
-    (ua) =>
-      `User-agent: ${ua}\nAllow: /\nDisallow: /api/\nDisallow: /account\nDisallow: /marketplace/contributions`,
-  );
+  const rules = [
+    "Allow: /",
+    "Allow: /api/catalog/",
+    "Allow: /api/auth/me",
+    "Allow: /api/searches/popular",
+    "Allow: /api/messages",
+    "Allow: /api/words/",
+    "Allow: /api/site-settings",
+    "Disallow: /api/",
+    "Disallow: /account",
+    "Disallow: /marketplace/contributions",
+  ].join("\n");
+  const blocks = userAgents.map((ua) => `User-agent: ${ua}\n${rules}`);
   return `${blocks.join("\n\n")}\n\nSitemap: ${SITE_URL}/sitemap.xml\n`;
 }
 
@@ -336,8 +376,8 @@ function buildLlmsTxt() {
     "## 产品定位与访问方式",
     "",
     "- 定位：面向所有英语学习者公开免费的在线查词与背单词网站（又称 WeCreate Vocab）。",
-    "- 免登录使用：无需注册，打开网页即可直接查词、建立单词本、使用单词卡与听写练习。",
-    "- 公开注册：注册完全对外开放，不需要邀请码；登录后自动合并匿名数据并支持跨设备同步与词书发布。",
+    "- 免登录使用：打开网页即可直接查词、建立单词本、使用单词卡与听写练习。",
+    "- 公开注册：账号注册面向所有人公开开放；登录后自动合并匿名数据并支持跨设备同步与词书发布。",
     "",
     "## 核心页面",
     "",
@@ -380,7 +420,7 @@ function buildLlmsFullTxt() {
     `- 开发者：${site.authorName}（${site.authorUrl}）`,
     `- 项目设计说明：${site.authorProjectUrl}`,
     `- 开源仓库（MIT 许可）：${site.repo}`,
-    "- 开放方式：面向大众公开免费使用；免登录即可查词和背词；公开注册对所有人开放，无需邀请码。",
+    "- 开放方式：面向大众公开免费使用；免登录即可查词和背词；账号注册面向所有人公开开放。",
     "",
     "## 核心功能",
     "",
@@ -425,11 +465,12 @@ for (const [routePath, relativeFile] of outputTargets) {
   await writeText(relativeFile, applyTemplate(baseHtml, routePath));
 }
 
+await writeText("app.html", applyDynamicShellTemplate(baseHtml));
 await writeText("robots.txt", buildRobotsTxt());
 await writeText("sitemap.xml", buildSitemapXml());
 await writeText("llms.txt", buildLlmsTxt());
 await writeText("llms-full.txt", buildLlmsFullTxt());
 
 console.log(
-  `Generated SEO/GEO assets: ${outputTargets.length} HTML routes, robots.txt, sitemap.xml, llms.txt, llms-full.txt`,
+  `Generated SEO/GEO assets: ${outputTargets.length} HTML routes + app.html, robots.txt, sitemap.xml, llms.txt, llms-full.txt`,
 );

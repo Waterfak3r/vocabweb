@@ -1,3 +1,22 @@
+/* Static pre-rendered fallback is readable by non-JS crawlers and hidden before
+   first paint once theme-init.js marks JS available, avoiding any flash for users. */
+html[data-js='1'] .seo-static-fallback {
+  display: none;
+}
+
+.seo-static-fallback .seo-static-title {
+  margin: 0;
+  font-size: clamp(1.65rem, 3vw, 2.35rem);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.seo-static-fallback .seo-static-subtitle {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
 /* Editorial product overview & FAQ shown below the home workspace for anonymous visitors. */
 
 .home-product-guide {

@@ -1,7 +1,6 @@
 import { Link } from 'react-router'
 import seoContent from '../../data/seoContent.json'
 import { useAuth } from '../../hooks/useAuth'
-import '../../styles/seo-guide.css'
 
 /**
  * Public product overview, feature highlights, and FAQ rendered below the

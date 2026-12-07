@@ -15,8 +15,11 @@ const ROUTES: Record<string, RouteSeo> = seoContent.routes
 
 function normalizeRoute(pathname: string): string {
   const clean = pathname.replace(/\/+$/, '') || '/'
-  return clean
+  return clean.toLowerCase()
 }
+
+const DYNAMIC_MARKETPLACE_BOOK = /^\/marketplace\/[A-Za-z0-9_-]+$/i
+const DYNAMIC_COLLAB_DETAIL = /^\/marketplace\/[A-Za-z0-9_-]+\/(?:contributions|revisions)\/[A-Za-z0-9_-]+$/i
 
 function upsertMeta(attr: 'name' | 'property', key: string, content: string): void {
   let element = document.head.querySelector<HTMLMetaElement>(`meta[${attr}="${key}"]`)
@@ -46,7 +49,8 @@ function syncCanonical(href: string | null): void {
 
 export function useDocumentTitle(pageTitle?: string): void {
   useEffect(() => {
-    const routePath = normalizeRoute(window.location.pathname)
+    const rawCleanPath = window.location.pathname.replace(/\/+$/, '') || '/'
+    const routePath = normalizeRoute(rawCleanPath)
     const routeSeo = ROUTES[routePath]
     const title = routePath === '/'
       ? ROUTES['/'].title
@@ -64,7 +68,24 @@ export function useDocumentTitle(pageTitle?: string): void {
         : null
       syncCanonical(canonical)
     } else if (pageTitle === '页面未找到') {
+      upsertMeta('name', 'description', ROUTES['/404'].description)
       upsertMeta('name', 'robots', 'noindex, follow')
+      syncCanonical(null)
+    } else if (DYNAMIC_COLLAB_DETAIL.test(rawCleanPath)) {
+      upsertMeta('name', 'description', ROUTES['/marketplace/contributions'].description)
+      upsertMeta('name', 'robots', 'noindex, follow')
+      syncCanonical(null)
+    } else if (DYNAMIC_MARKETPLACE_BOOK.test(rawCleanPath)) {
+      upsertMeta(
+        'name',
+        'description',
+        pageTitle ? `${pageTitle} — WeVocab 共享单词本广场词书详情与词条预览。` : ROUTES['/marketplace'].description,
+      )
+      upsertMeta('name', 'robots', 'index, follow')
+      syncCanonical(`${SITE_URL}${rawCleanPath}`)
+    } else {
+      upsertMeta('name', 'description', ROUTES['/'].description)
+      upsertMeta('name', 'robots', 'index, follow')
       syncCanonical(null)
     }
   }, [pageTitle])

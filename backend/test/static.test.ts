@@ -152,9 +152,11 @@ test("unknown non-API paths return HTTP 404 with 404.html when present, and pre-
   const seoDir = await mkdtemp(path.join(tmpdir(), "vacab-seo-static-"));
   try {
     const homeHtml = '<!doctype html><title>Home</title><div id="root">Home</div>';
+    const appShellHtml = '<!doctype html><title>WeVocab</title><div id="root"></div>';
     const marketHtml = '<!doctype html><title>Market</title><div id="root">Market</div>';
     const notFoundHtml = '<!doctype html><meta name="robots" content="noindex, follow"><title>404</title><div id="root">404</div>';
     await writeFile(path.join(seoDir, "index.html"), homeHtml, "utf8");
+    await writeFile(path.join(seoDir, "app.html"), appShellHtml, "utf8");
     await writeFile(path.join(seoDir, "404.html"), notFoundHtml, "utf8");
     await mkdir(path.join(seoDir, "marketplace"), { recursive: true });
     await writeFile(path.join(seoDir, "marketplace", "index.html"), marketHtml, "utf8");
@@ -168,9 +170,17 @@ test("unknown non-API paths return HTTP 404 with 404.html when present, and pre-
       assert.equal(market.status, 200);
       assert.equal(await market.text(), marketHtml);
 
+      const upperMarket = await fetch(`${server.baseUrl}/Marketplace`, { redirect: "manual" });
+      assert.equal(upperMarket.status, 200);
+      assert.equal(await upperMarket.text(), marketHtml);
+
+      const upperFlashcards = await fetch(`${server.baseUrl}/Flashcards`, { redirect: "manual" });
+      assert.equal(upperFlashcards.status, 200);
+      assert.equal(await upperFlashcards.text(), appShellHtml);
+
       const dynamicBook = await fetch(`${server.baseUrl}/marketplace/catalog-abc123`);
       assert.equal(dynamicBook.status, 200);
-      assert.equal(await dynamicBook.text(), homeHtml);
+      assert.equal(await dynamicBook.text(), appShellHtml);
 
       const missing = await fetch(`${server.baseUrl}/nonexistent-route-check`);
       assert.equal(missing.status, 404);
