@@ -581,3 +581,84 @@ test("SQLite getDashboard, listWordPage, and deduplicated Chinese POS options ma
     store.close();
   }
 });
+
+test("SqliteStudyStore preserves late look-alike distractors in large alphabetical wordbooks", async (t) => {
+  const { databaseFile } = await fixture(t);
+  const store = new SqliteStudyStore(databaseFile, { now: () => new Date("2026-10-01T12:00:00.000Z") });
+  try {
+    const words = [
+      {
+        word: "transform",
+        phonetic: "/trænsˈfɔːrm/",
+        meanings: [{ pos: "verb", definition: "change completely" }],
+        zhMeaning: "转变；改造",
+        source: "user" as const,
+      },
+      ...Array.from({ length: 1_500 }, (_, index) => ({
+        word: `aba${String(index).padStart(4, "0")}wz`,
+        phonetic: "",
+        meanings: [{ pos: "noun", definition: `filler meaning ${index}` }],
+        zhMeaning: `填充词义 ${index}`,
+        source: "user" as const,
+      })),
+      {
+        word: "transport",
+        phonetic: "/trænˈspɔːrt/",
+        meanings: [{ pos: "verb", definition: "carry across" }],
+        zhMeaning: "运输；运送",
+        source: "user" as const,
+      },
+      {
+        word: "transplant",
+        phonetic: "/trænsˈplænt/",
+        meanings: [{ pos: "verb", definition: "move and plant elsewhere" }],
+        zhMeaning: "移植",
+        source: "user" as const,
+      },
+      {
+        word: "translate",
+        phonetic: "/trænsˈleɪt/",
+        meanings: [{ pos: "verb", definition: "render into another language" }],
+        zhMeaning: "翻译",
+        source: "user" as const,
+      },
+    ];
+    const book = await store.createMyWordbook(CLIENT, {
+      title: "Large Alphabetical Book",
+      words,
+    });
+    const studyPreferences: WordbookStudyPreferences = {
+      plan: { newWords: 20, dictation: 15, backlogReviews: 50 },
+      modes: {
+        new: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["meaning-choice"] },
+        review: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["meaning-choice"] },
+        dictation: {
+          meaningPreference: "zh",
+          showExamples: false,
+          showPhonetic: true,
+          autoPlayAudio: true,
+          underlineMistakes: true,
+          showMeaning: true,
+          showCharacterMask: false,
+        },
+      },
+    };
+    await store.updateMyWordbook(CLIENT, book.id, { studyPreferences });
+    const started = await store.startStudyRound(CLIENT, {
+      wordbookId: book.id,
+      mode: "new",
+      scope: "standard",
+    });
+    assert.ok(started);
+    const firstTask = started.round.queue[0]!;
+    assert.equal(started.round.currentWord?.word, "transform");
+    const options = await store.getStudyRoundTaskOptions(CLIENT, started.round.id, firstTask.id, "zh");
+    assert.ok(options);
+    assert.deepEqual(
+      options.options.map((item) => item.word).sort(),
+      ["transform", "translate", "transplant", "transport"],
+    );
+  } finally {
+    store.close();
+  }
+});

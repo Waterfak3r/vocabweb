@@ -1719,6 +1719,8 @@ export abstract class BaseStore implements StudyStore {
       const correct = asOption(target, target.id);
       if (!correct) return { taskId: task.id, wordId: target.id, options: [] };
 
+      const targetRoots = stripAffixes(target.word);
+      const targetBigrams = bigrams(target.word);
       const MAX_DISTRACTOR_POOL = 120;
       const MIN_LOCAL_POOL = 30;
       const targetPos = (target.meanings.find((meaning) => meaning.definition.trim()) ?? target.meanings[0])?.pos ?? "";
@@ -1731,13 +1733,65 @@ export abstract class BaseStore implements StudyStore {
       if (book.words.length <= MAX_DISTRACTOR_POOL) {
         for (const candidate of book.words) addCandidate(candidate, candidate.id, true);
       } else {
-        const targetFirst = target.word[0];
-        const targetLen = target.word.length;
+        const targetWord = target.word;
+        const targetLen = targetWord.length;
+        const targetFirst = targetWord[0] ?? "";
+        const longRoots = [...targetRoots].filter((root) => root.length >= 4);
+        const prefixLen = Math.min(4, targetLen);
+        const targetPrefixStrong = prefixLen >= 3 ? targetWord.slice(0, prefixLen) : "";
+        const targetPrefix3 = targetLen >= 3 ? targetWord.slice(0, 3) : "";
+        const targetPrefix2 = targetLen >= 2 ? targetWord.slice(0, 2) : "";
+        const targetSuffixStrong = targetLen >= 4 ? targetWord.slice(-4) : "";
+        const targetSuffix3 = targetLen >= 3 ? targetWord.slice(-3) : "";
+        const targetSuffix2 = targetLen >= 2 ? targetWord.slice(-2) : "";
+
+        // Partition candidates over the full book so early length-only matches cannot
+        // fill the pool and crowd out look-alike words further down the list.
+        const tierRootOrStrongAffix: typeof book.words = [];
+        const tierTriAffix: typeof book.words = [];
+        const tierBiAffix: typeof book.words = [];
+        const tierFirstChar: typeof book.words = [];
+        const tierLength: typeof book.words = [];
+
         for (const candidate of book.words) {
-          if (candidate.word[0] === targetFirst || Math.abs(candidate.word.length - targetLen) <= 2) {
+          const word = candidate.word;
+          if (word === targetWord) continue;
+          let matchesRoot = false;
+          for (let index = 0; index < longRoots.length; index += 1) {
+            if (word.includes(longRoots[index]!)) {
+              matchesRoot = true;
+              break;
+            }
+          }
+          const matchesStrongAffix = (targetPrefixStrong && word.startsWith(targetPrefixStrong))
+            || (targetSuffixStrong && word.endsWith(targetSuffixStrong));
+          if (matchesRoot || matchesStrongAffix) {
+            if (tierRootOrStrongAffix.length < MAX_DISTRACTOR_POOL) tierRootOrStrongAffix.push(candidate);
+            continue;
+          }
+          if ((targetPrefix3 && word.startsWith(targetPrefix3)) || (targetSuffix3 && word.endsWith(targetSuffix3))) {
+            if (tierTriAffix.length < MAX_DISTRACTOR_POOL) tierTriAffix.push(candidate);
+            continue;
+          }
+          if ((targetPrefix2 && word.startsWith(targetPrefix2)) || (targetSuffix2 && word.endsWith(targetSuffix2))) {
+            if (tierBiAffix.length < 60) tierBiAffix.push(candidate);
+            continue;
+          }
+          if (targetFirst && word[0] === targetFirst) {
+            if (tierFirstChar.length < 40) tierFirstChar.push(candidate);
+            continue;
+          }
+          if (tierLength.length < 40 && Math.abs(word.length - targetLen) <= 2) {
+            tierLength.push(candidate);
+          }
+        }
+
+        for (const bucket of [tierRootOrStrongAffix, tierTriAffix, tierBiAffix, tierFirstChar, tierLength]) {
+          for (const candidate of bucket) {
             addCandidate(candidate, candidate.id, true);
             if (pool.size >= MAX_DISTRACTOR_POOL) break;
           }
+          if (pool.size >= MAX_DISTRACTOR_POOL) break;
         }
         if (pool.size < MAX_DISTRACTOR_POOL) {
           const stride = Math.max(1, Math.floor(book.words.length / MAX_DISTRACTOR_POOL));
@@ -1780,8 +1834,6 @@ export abstract class BaseStore implements StudyStore {
       }
 
       const definitions = new Set([correct.definition.trim().toLocaleLowerCase()]);
-      const targetRoots = stripAffixes(target.word);
-      const targetBigrams = bigrams(target.word);
       const ranked = [...pool.values()]
         .map((candidate) => ({ candidate, option: asOption(candidate.entry, candidate.wordId) }))
         .filter((item): item is { candidate: { entry: StudyWordEntry; wordId: string; local: boolean }; option: StudyChoiceOption } => {
