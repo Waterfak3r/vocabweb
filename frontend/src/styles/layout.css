@@ -591,6 +591,8 @@
   .site-main { padding-top: 1.9rem; }
 }
 
+.nav-label-short { display: none; }
+
 @media (max-width: 640px) {
   .app-shell,
   .site-header,
@@ -844,3 +846,44 @@
   .not-found-number { grid-row: 1; font-size: clamp(6rem, 38vw, 10rem); }
   .not-found-page > div { grid-row: 2; }
 }
+
+/* Mobile header: one row — brand mark, four short tabs, icon-only utilities. */
+@media (max-width: 640px) {
+  .site-header {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0 0.5rem;
+  }
+  .brand { flex: none; max-width: none; min-height: 3rem; padding-right: 0.15rem; }
+  .brand-name { display: none; }
+  .main-nav {
+    flex: 1 1 auto;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    min-width: 0;
+    width: auto;
+  }
+  .nav-primary {
+    flex: 1 1 0;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: auto;
+    min-width: 0;
+    border-top: 0;
+  }
+  .nav-primary .nav-link { min-height: 3rem; padding-inline: 0.1rem; font-size: 0.84rem; }
+  .nav-primary .nav-label-full { display: none; }
+  .nav-primary .nav-label-short { display: inline; }
+  .nav-utilities {
+    position: static;
+    flex: none;
+    height: 3rem;
+  }
+  .nav-utilities .donation-trigger,
+  .nav-utilities .theme-toggle { min-width: 2.25rem; min-height: 3rem; }
+  .nav-utilities .account-trigger { min-height: 3rem; padding-inline: 0.2rem; }
+  .nav-utilities .account-menu-toggle { min-width: 1.6rem; min-height: 3rem; }
+  .import-status-slot { position: absolute; top: 100%; right: 0.5rem; left: 0.5rem; z-index: 5; width: auto; }
+}
+

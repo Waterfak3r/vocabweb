@@ -12,10 +12,10 @@ import { IMPORT_DRAFT_QUERY_PARAM } from '../../data/importDraftStatus'
 import { useImportDraftBadge } from '../../hooks/useImportDraftBadge'
 
 const NAVIGATION = [
-  { to: '/', label: '查词', icon: 'search', end: true },
-  { to: '/marketplace', label: '单词广场', icon: 'grid' },
-  { to: '/wordbook', label: '我的单词本', icon: 'book' },
-  { to: '/messages', label: '留言', icon: 'feedback' },
+  { to: '/', label: '查词', short: '查词', icon: 'search', end: true },
+  { to: '/marketplace', label: '单词广场', short: '广场', icon: 'grid' },
+  { to: '/wordbook', label: '我的单词本', short: '词本', icon: 'book' },
+  { to: '/messages', label: '留言', short: '留言', icon: 'feedback' },
 ]
 
 function NavIcon({ name }: { name: string }) {
@@ -368,7 +368,7 @@ export function SiteHeader() {
           </button>}
         </span>
         <div className="nav-primary">
-          {NAVIGATION.map(({ to, label, icon, end }) => (
+          {NAVIGATION.map(({ to, label, short, icon, end }) => (
             <NavLink
               key={to}
               to={to}
@@ -378,7 +378,8 @@ export function SiteHeader() {
               }
             >
               <NavIcon name={icon} />
-              {label}
+              <span className="nav-label-full">{label}</span>
+              <span className="nav-label-short" aria-hidden="true">{short}</span>
               {to === '/messages' && unreadMessages > 0 && <span className="nav-unread" aria-label={`${unreadMessages} 条未读回复`}>{unreadMessages > 99 ? '99+' : unreadMessages}</span>}
             </NavLink>
           ))}
@@ -429,7 +430,7 @@ export function SiteHeader() {
             onClick={() => setAccountOpen(false)}
           >
             {user ? <UserAvatar username={user.username} avatarUrl={user.avatarUrl} size="sm" decorative /> : <NavIcon name="account" />}
-            账号
+            <span className="nav-util-label account-label">账号</span>
             {pendingContributions > 0 && <span className="nav-unread" aria-label={`${pendingContributions} 条待审核建议`}>{pendingContributions > 99 ? '99+' : pendingContributions}</span>}
           </Link>
           <button

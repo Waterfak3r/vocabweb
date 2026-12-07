@@ -25,6 +25,8 @@ export type ReviewScheduleEntry = {
   lastStudiedAt?: string
   reviewIntervalDays?: number
   nextReviewAt?: string
+  /** 标熟: kept out of automatic review until restored from word management. */
+  suspended?: boolean
 }
 
 const DAY_MS = 86_400_000
@@ -84,7 +86,7 @@ export function isReviewDue(
   schedule: ReviewSchedule = DEFAULT_REVIEW_SCHEDULE,
 ): boolean {
   const level = levelOf(entry)
-  if (level === 0) return false
+  if (level === 0 || entry.suspended) return false
   if (entry.nextReviewAt) {
     const due = Date.parse(entry.nextReviewAt)
     return !Number.isFinite(due) || now.getTime() >= due

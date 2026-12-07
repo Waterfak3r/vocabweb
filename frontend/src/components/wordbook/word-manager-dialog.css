@@ -104,3 +104,13 @@
   .word-manager-batch-bar > div { width: 100%; margin-left: 0; }
   .word-manager-batch-bar button { flex: 1; }
 }
+
+.word-manager-suspended {
+  flex: none;
+  padding: .05rem .4rem;
+  border: 1px solid var(--rule);
+  border-radius: 99px;
+  color: var(--muted);
+  font-size: .68rem;
+  font-weight: 600;
+}

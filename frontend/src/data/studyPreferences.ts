@@ -13,13 +13,19 @@ export type StudyDisplayPreferences = {
 
 export type FlashcardDisplayPreferences = StudyDisplayPreferences & {
   exerciseTypes: StudyExerciseType[]
+  /** Set once the learner picks exercises explicitly; otherwise the old two-exercise default reads as self-rating only. */
+  exerciseTypesCustomized?: boolean
 }
+
+export type DictationStreak = 1 | 2 | 3
 
 export type DictationDisplayPreferences = StudyDisplayPreferences & {
   underlineMistakes: boolean
   autoPlayAudio: boolean
   showMeaning: boolean
   showCharacterMask: boolean
+  /** Consecutive correct spellings that finish a word in a dictation session. */
+  requiredStreak?: DictationStreak
 }
 
 export type WordbookStudyPreferences = {
@@ -27,6 +33,8 @@ export type WordbookStudyPreferences = {
     newWords: number
     dictation: number
     backlogReviews: number
+    /** Words per flashcard group; defaults to 20. */
+    groupSize?: number
   }
   modes: {
     new: FlashcardDisplayPreferences
@@ -49,14 +57,14 @@ export const DEFAULT_STUDY_PREFERENCES: WordbookStudyPreferences = {
       showExamples: true,
       showPhonetic: true,
       autoPlayAudio: true,
-      exerciseTypes: ['self-rating', 'meaning-choice'],
+      exerciseTypes: ['self-rating'],
     },
     review: {
       meaningPreference: 'zh',
       showExamples: true,
       showPhonetic: true,
       autoPlayAudio: true,
-      exerciseTypes: ['self-rating', 'meaning-choice'],
+      exerciseTypes: ['self-rating'],
     },
     dictation: {
       meaningPreference: 'zh',
@@ -66,8 +74,22 @@ export const DEFAULT_STUDY_PREFERENCES: WordbookStudyPreferences = {
       autoPlayAudio: true,
       showMeaning: false,
       showCharacterMask: true,
+      requiredStreak: 2,
     },
   },
+}
+
+export const DEFAULT_GROUP_SIZE = 20
+export const DEFAULT_DICTATION_STREAK: DictationStreak = 2
+
+/** The pre-FSRS default asked both exercises; only an explicit choice keeps meaning-choice on. */
+export function effectiveExerciseTypes(types: StudyExerciseType[], customized?: boolean): StudyExerciseType[] {
+  const legacyDefault = types.length === 2 && types[0] === 'self-rating' && types[1] === 'meaning-choice'
+  return legacyDefault && !customized ? ['self-rating'] : types
+}
+
+export function dictationStreakOf(preferences: Pick<DictationDisplayPreferences, 'requiredStreak'>): DictationStreak {
+  return preferences.requiredStreak ?? DEFAULT_DICTATION_STREAK
 }
 
 type StoredPreferences = Record<string, WordbookStudyPreferences>
@@ -120,9 +142,11 @@ function flashcardPreferences(
     && exerciseTypes.length <= EXERCISE_TYPES.length
     && exerciseTypes.length === value.exerciseTypes.length
     && new Set(exerciseTypes).size === exerciseTypes.length
+  const customized = value.exerciseTypesCustomized === true
   return {
     ...display,
-    exerciseTypes: valid ? exerciseTypes : [...fallback.exerciseTypes],
+    exerciseTypes: valid ? effectiveExerciseTypes(exerciseTypes, customized) : [...fallback.exerciseTypes],
+    ...(customized ? { exerciseTypesCustomized: true } : {}),
   }
 }
 
@@ -136,6 +160,9 @@ export function normalizeStudyPreferences(value: unknown): WordbookStudyPreferen
       newWords: boundedCount(plan.newWords, DEFAULT_STUDY_PREFERENCES.plan.newWords),
       dictation: boundedCount(plan.dictation, DEFAULT_STUDY_PREFERENCES.plan.dictation),
       backlogReviews: boundedCount(plan.backlogReviews, DEFAULT_STUDY_PREFERENCES.plan.backlogReviews),
+      ...(typeof plan.groupSize === 'number' && Number.isInteger(plan.groupSize) && plan.groupSize >= 5 && plan.groupSize <= 100
+        ? { groupSize: plan.groupSize }
+        : {}),
     },
     modes: {
       new: flashcardPreferences(modes.new, DEFAULT_STUDY_PREFERENCES.modes.new),
@@ -158,6 +185,10 @@ export function normalizeStudyPreferences(value: unknown): WordbookStudyPreferen
           && typeof modes.dictation.showCharacterMask === 'boolean'
           ? modes.dictation.showCharacterMask
           : DEFAULT_STUDY_PREFERENCES.modes.dictation.showCharacterMask,
+        requiredStreak: isRecord(modes.dictation)
+          && (modes.dictation.requiredStreak === 1 || modes.dictation.requiredStreak === 2 || modes.dictation.requiredStreak === 3)
+          ? modes.dictation.requiredStreak
+          : DEFAULT_DICTATION_STREAK,
       },
     },
   }

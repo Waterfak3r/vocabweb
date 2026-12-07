@@ -69,6 +69,10 @@ Keep existing HTTP status meanings and machine error codes backward compatible. 
 - `StudyRoundView.currentWord` is the fully validated learning-queue item matching `queue[0].wordId`, or `null` when the queue is empty or its legacy reference is unavailable.
 - `currentWord` is derived from the learner's current wordbook and event history inside the same store snapshot as the round response. It is never persisted in `ClientData.studyRounds`.
 - New-word and flashcard review clients render from `currentWord`; they do not need to download the complete personal wordbook. Full word lists remain separate, explicit operations for import, export, dictation, and word management.
+- `StudyRoundView.preview` (optional) gives the next-review instant for each rating of the current word under FSRS, plus `alreadyRatedToday` when another rating today would not move the schedule. `canUndo` and `mistakes` back the undo button and the end-of-group mistake list. All three are additive; older clients ignore them.
+- `POST /api/study/rounds/:id/undo` with `{ revision }` reverts the most recent answer in the round (up to 20 steps). It removes only the learning events that answer appended and restores the round queue saved with it; events from earlier answers, other rounds, and older history are never touched. It returns the updated `StudyRoundView` or a revision conflict.
+- Study settings accept an optional IANA `timeZone`. Learning days roll over at 04:00 in that zone; the server's own `TZ` does not affect day boundaries. Clients send the browser zone once, when the account has none.
+- The batch word action `restore-review` returns 标熟 (suspended) words to automatic review. Suspended words are reported with `suspended: true` in personal word lists.
 
 ## Wordbook Change Model
 
