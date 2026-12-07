@@ -1,3 +1,4 @@
+import '../styles/collaboration.css'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { CatalogDiff } from '../components/marketplace/CatalogDiff'

@@ -1,3 +1,4 @@
+import '../styles/collaboration.css'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { Button } from '../components/ui/Button'

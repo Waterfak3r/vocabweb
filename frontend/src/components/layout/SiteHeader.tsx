@@ -128,17 +128,21 @@ export function SiteHeader() {
       placeIndicator(true)
     } else {
       indicator.dataset.ready = 'false'
-      indicator.dataset.visible = 'false'
-      const fontsReady = document.fonts?.ready ?? Promise.resolve()
-      void fontsReady.then(() => {
-        if (!mounted) return
-        const hasActiveItem = placeIndicator(false)
-        // Commit the final font-dependent geometry before enabling transitions;
-        // otherwise the underline animates from fallback-font measurements.
-        void indicator.getBoundingClientRect()
-        indicator.dataset.ready = 'true'
-        indicator.dataset.visible = hasActiveItem ? 'true' : 'false'
+      const hasActiveItem = placeIndicator(false)
+      void indicator.getBoundingClientRect()
+      indicator.dataset.visible = hasActiveItem ? 'true' : 'false'
+      // Enable smooth sliding only after the first paint, and silently re-sync
+      // once custom web fonts finish loading without blocking initial visibility.
+      const raf = requestAnimationFrame(() => {
+        if (mounted) indicator.dataset.ready = 'true'
       })
+      const fontsReady = document.fonts?.ready
+      if (fontsReady) {
+        void fontsReady.then(() => {
+          if (mounted) placeIndicator(true)
+        })
+      }
+      void raf
     }
 
     const resizeObserver = typeof ResizeObserver === 'undefined'

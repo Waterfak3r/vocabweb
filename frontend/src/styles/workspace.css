@@ -425,20 +425,8 @@
 .recycle-panel .recycle-purge { color: var(--danger); }
 .recycle-panel .recycle-purge:hover { background: var(--danger-soft); }
 
-/* 单词广场：删除我的上传（正文卡片与「我的上传」小列表） */
-.market-upload-actions { display: inline-flex; align-items: center; gap: .6rem; }
-.delete-upload { display: inline-flex; align-items: center; color: var(--danger); font-size: .76rem; font-weight: 700; }
-
 /* 复习巩固结束页可能出现三个操作（再来一轮 / 提前复习 / 关闭），允许换行居中。 */
 .workspace-session-summary > div { flex-wrap: wrap; justify-content: center; }
-.delete-upload:hover { text-decoration: underline; }
-.collection-manage { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .2rem; }
-.collection-manage .collection-update { margin-top: 0; }
-.collection-delete { color: var(--danger); font-size: .68rem; font-weight: 700; text-align: left; }
-.collection-delete:hover { text-decoration: underline; }
-/* 「我的上传」行内可见性切换 */
-.collection-visibility { min-height: 1.7rem; padding: .1rem 1.2rem .1rem .35rem; border: 1px solid var(--rule); border-radius: .3rem; background: var(--input-bg); color: var(--ink); font: inherit; font-size: .7rem; font-weight: 700; cursor: pointer; }
-.collection-visibility:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
 
 /* Graphite paper: keep pastel cover art from glaring against the charcoal stock. */
 [data-theme='graphite'] .workspace-cover,
@@ -798,3 +786,14 @@
     padding: 1.5rem 1rem;
   }
 }
+
+/* Loading skeleton mirrors the 3-column workspace shell to prevent CLS. */
+.workspace-skeleton-block {
+  display: block;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--rule) 42%, var(--surface-solid));
+}
+.workspace-page-loading .workspace-sidebar { gap: .85rem; }
+.workspace-page-loading .workspace-overview { min-height: 14rem; grid-template-columns: 1fr; align-content: start; gap: .75rem; }
+.workspace-page-loading .workspace-plan { min-height: 14rem; }
+.workspace-page-loading .workspace-rail > section { min-height: 13rem; padding: 1rem; }

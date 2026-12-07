@@ -1,3 +1,4 @@
+import '../styles/messages.css'
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { UserAvatar } from '../components/account/UserAvatar'
 import { getEngagementApi, type Message } from '../data/engagementApi'

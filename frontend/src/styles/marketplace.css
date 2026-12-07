@@ -134,6 +134,15 @@
 .market-sync-note { margin-bottom: .7rem; padding: .55rem .7rem; border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--rule)); border-radius: .45rem; background: color-mix(in srgb, var(--accent) 6%, var(--surface-solid)); color: var(--accent-strong); font-size: var(--text-sm); }
 .collection-copy-invite { color: var(--gold-strong); font-size: .68rem; font-weight: 700; text-align: left; }
 .collection-copy-invite:hover { text-decoration: underline; }
+.market-upload-actions { display: inline-flex; align-items: center; gap: .6rem; }
+.delete-upload { display: inline-flex; align-items: center; color: var(--danger); font-size: .76rem; font-weight: 700; }
+.delete-upload:hover { text-decoration: underline; }
+.collection-manage { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .2rem; }
+.collection-manage .collection-update { margin-top: 0; }
+.collection-delete { color: var(--danger); font-size: .68rem; font-weight: 700; text-align: left; }
+.collection-delete:hover { text-decoration: underline; }
+.collection-visibility { min-height: 1.7rem; padding: .1rem 1.2rem .1rem .35rem; border: 1px solid var(--rule); border-radius: .3rem; background: var(--input-bg); color: var(--ink); font: inherit; font-size: .7rem; font-weight: 700; cursor: pointer; }
+.collection-visibility:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
 .collection-visibility:disabled { cursor: wait; opacity: .6; }
 .collection-visibility-warning { display: block; min-width: 0; max-width: 100%; overflow-wrap: anywhere; color: var(--gold-strong); font-size: .68rem; font-weight: 500; line-height: 1.4; }
 .collection-visibility-warning a,

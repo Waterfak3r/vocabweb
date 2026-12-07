@@ -1,3 +1,4 @@
+import '../styles/account.css'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { AccountActivityHeatmap } from '../components/account/AccountActivityHeatmap'

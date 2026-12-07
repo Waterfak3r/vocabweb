@@ -15,12 +15,7 @@ import './styles/layout.css'
 import './styles/utilities.css'
 import './styles/components.css'
 import './styles/word.css'
-import './styles/marketplace.css'
-import './styles/collaboration.css'
-import './styles/workspace.css'
-import './styles/account.css'
-import './styles/messages.css'
-import './styles/seo-guide.css'
+import './styles/auth-shared.css'
 
 // A redeploy invalidates old hashed chunk names a stale tab still references;
 // reloading once picks up the new manifest instead of a dead lazy route.

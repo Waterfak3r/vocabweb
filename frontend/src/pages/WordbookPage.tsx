@@ -1,19 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import '../styles/workspace.css'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { Button } from '../components/ui/Button'
 import { EmptyState } from '../components/ui/EmptyState'
-import { ContributionSubmitDialog } from '../components/marketplace/ContributionSubmitDialog'
-import { PublishWordbookDialog } from '../components/marketplace/PublishWordbookDialog'
 import { findPublishedUploadForWordbook } from '../components/marketplace/publishWordbook'
 import { DictationPrompt } from '../components/word/DictationPrompt'
 import { DictationSummary } from '../components/word/DictationSummary'
-import { ImportWordbookDialog } from '../components/word/ImportWordbookDialog'
 import { ShortcutHint } from '../components/word/ShortcutHint'
-import {
-  WordManagerDialog,
-  type WordManagerLevelFilter,
-  type WordbookWordPatch,
+import type {
+  WordManagerLevelFilter,
+  WordbookWordPatch,
 } from '../components/wordbook/WordManagerDialog'
+
+const ContributionSubmitDialog = lazy(() =>
+  import('../components/marketplace/ContributionSubmitDialog').then((m) => ({ default: m.ContributionSubmitDialog })),
+)
+const PublishWordbookDialog = lazy(() =>
+  import('../components/marketplace/PublishWordbookDialog').then((m) => ({ default: m.PublishWordbookDialog })),
+)
+const ImportWordbookDialog = lazy(() =>
+  import('../components/word/ImportWordbookDialog').then((m) => ({ default: m.ImportWordbookDialog })),
+)
+const WordManagerDialog = lazy(() =>
+  import('../components/wordbook/WordManagerDialog').then((m) => ({ default: m.WordManagerDialog })),
+)
 import {
   getWorkspaceApi,
   type BatchWordAction,
@@ -1016,12 +1026,14 @@ export function WordbookPage() {
   }
 
   const publishDialog = publishTarget ? (
-    <PublishWordbookDialog
-      target={publishTarget}
-      isLoggedIn={Boolean(user)}
-      onClose={() => setPublishTarget(null)}
-      onFinished={(message) => { void finishCatalogUpdate(message) }}
-    />
+    <Suspense fallback={null}>
+      <PublishWordbookDialog
+        target={publishTarget}
+        isLoggedIn={Boolean(user)}
+        onClose={() => setPublishTarget(null)}
+        onFinished={(message) => { void finishCatalogUpdate(message) }}
+      />
+    </Suspense>
   ) : null
 
   function selectWorkspaceBook(id: string) {
@@ -1069,7 +1081,37 @@ export function WordbookPage() {
   )
 
   if (loading) {
-    return <section className="workspace-empty-page" aria-labelledby="workspace-loading-title"><h1 id="workspace-loading-title" className="workspace-visually-hidden">我的单词本</h1><EmptyState title="正在加载单词本" body="正在从后端读取你的词本与学习数据。" /></section>
+    return (
+      <section className="workspace-page workspace-page-loading" aria-busy="true" aria-labelledby="workspace-loading-title">
+        <h1 id="workspace-loading-title" className="workspace-visually-hidden">我的单词本</h1>
+        <aside className="workspace-sidebar" aria-hidden="true">
+          <span className="workspace-skeleton-block" style={{ height: '2.75rem' }} />
+          <span className="workspace-skeleton-block" style={{ height: '1.2rem', width: '60%', marginTop: '1rem' }} />
+          <span className="workspace-skeleton-block" style={{ height: '3.6rem' }} />
+          <span className="workspace-skeleton-block" style={{ height: '3.6rem' }} />
+        </aside>
+        <div className="workspace-main">
+          <section className="workspace-overview" role="status" aria-live="polite">
+            <span className="workspace-visually-hidden">正在从后端读取你的词本与学习数据。</span>
+            <span className="workspace-skeleton-block" style={{ height: '2.2rem', width: '48%' }} aria-hidden="true" />
+            <span className="workspace-skeleton-block" style={{ height: '1rem', width: '72%' }} aria-hidden="true" />
+            <span className="workspace-skeleton-block" style={{ height: '.6rem', width: '100%', marginTop: '.6rem' }} aria-hidden="true" />
+          </section>
+          <section className="workspace-plan" aria-hidden="true">
+            <span className="workspace-skeleton-block" style={{ height: '1.4rem', width: '32%', marginBottom: '1rem' }} />
+            <div className="plan-cards">
+              <span className="workspace-skeleton-block" style={{ height: '10rem' }} />
+              <span className="workspace-skeleton-block" style={{ height: '10rem' }} />
+              <span className="workspace-skeleton-block" style={{ height: '10rem' }} />
+            </div>
+          </section>
+        </div>
+        <aside className="workspace-rail" aria-hidden="true">
+          <section className="quick-actions"><span className="workspace-skeleton-block" style={{ height: '9rem' }} /></section>
+          <section className="workspace-data"><span className="workspace-skeleton-block" style={{ height: '8rem', gridColumn: '1 / -1' }} /></section>
+        </aside>
+      </section>
+    )
   }
 
   if (!selectedBook) {
@@ -1079,14 +1121,16 @@ export function WordbookPage() {
         {workspaceSidebar}
         <div ref={workspaceMainRef} className="workspace-main"><section className="workspace-empty-page"><EmptyState title="还没有可用的学习词本" body={notice || '你仍可浏览左侧收藏和上传；选择“加入词本”后即可开始学习。'} action={<Button onClick={createBook}>创建单词本</Button>} /></section></div>
       </section>
-      <ImportWordbookDialog
-        key="wordbook-importer"
-        open={showImporter}
-        api={api}
-        onClose={closeImporter}
-        onCreated={(created) => { void finishImport(created) }}
-        initialDraftId={resumeImportDraftId}
-      />
+      {showImporter && <Suspense fallback={null}>
+        <ImportWordbookDialog
+          key="wordbook-importer"
+          open={showImporter}
+          api={api}
+          onClose={closeImporter}
+          onCreated={(created) => { void finishImport(created) }}
+          initialDraftId={resumeImportDraftId}
+        />
+      </Suspense>}
       {publishDialog}
     </>
   }
@@ -1383,19 +1427,21 @@ export function WordbookPage() {
         onProgressCommitted={scheduleStudyProgressRefresh}
         onClose={() => void exitStudy()}
       />}
-      <ImportWordbookDialog
-        key="wordbook-importer"
-        open={showImporter}
-        api={api}
-        onClose={closeImporter}
-        onCreated={(created) => { void finishImport(created) }}
-        initialDraftId={resumeImportDraftId}
-        initialTitle={importTargetId ? selectedBook.title : ''}
-        initialDescription={importTargetId ? selectedBook.description : ''}
-        initialCategory={importTargetId ? selectedBook.category : ''}
-        targetWordbookId={importTargetId}
-        targetWords={importTargetId ? activeBook.entries.map((entry) => entry.word) : []}
-      />
+      {showImporter && <Suspense fallback={null}>
+        <ImportWordbookDialog
+          key="wordbook-importer"
+          open={showImporter}
+          api={api}
+          onClose={closeImporter}
+          onCreated={(created) => { void finishImport(created) }}
+          initialDraftId={resumeImportDraftId}
+          initialTitle={importTargetId ? selectedBook.title : ''}
+          initialDescription={importTargetId ? selectedBook.description : ''}
+          initialCategory={importTargetId ? selectedBook.category : ''}
+          targetWordbookId={importTargetId}
+          targetWords={importTargetId ? activeBook.entries.map((entry) => entry.word) : []}
+        />
+      </Suspense>}
       {recycleCandidate && <div className="workspace-modal-backdrop" role="presentation" onMouseDown={() => setRecycleCandidate(null)}>
         <section ref={recycleDialogRef} className="recycle-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="recycle-confirm-title" aria-describedby="recycle-confirm-body" tabIndex={-1} onMouseDown={(event) => event.stopPropagation()}>
           <h2 id="recycle-confirm-title">移入回收站？</h2>
@@ -1403,27 +1449,31 @@ export function WordbookPage() {
           <div><Button variant="secondary" autoFocus onClick={() => setRecycleCandidate(null)}>取消</Button><Button onClick={() => void confirmMoveToRecycle()}>确认移入</Button></div>
         </section>
       </div>}
-      {contributionBookId && <ContributionSubmitDialog
-        wordbookId={contributionBookId}
-        onClose={() => setContributionBookId(null)}
-        onSubmitted={(contribution) => {
-          setContributionBookId(null)
-          setNotice(`改进建议「${contribution.title}」已提交，发布者可在协作收件箱审核。`)
-        }}
-      />}
-      {showWordManager && <WordManagerDialog
-        api={api}
-        wordbookId={selectedBook.id}
-        title={selectedBook.title}
-        totalWords={wordCount}
-        initialLevel={wordManagerLevel}
-        saving={wordSaving}
-        returnFocus={wordManagerReturnFocusRef.current}
-        onClose={() => setShowWordManager(false)}
-        onSave={saveManagedWord}
-        onMarkKnown={markManagedWordKnown}
-        onBatch={batchManagedWords}
-      />}
+      {contributionBookId && <Suspense fallback={null}>
+        <ContributionSubmitDialog
+          wordbookId={contributionBookId}
+          onClose={() => setContributionBookId(null)}
+          onSubmitted={(contribution) => {
+            setContributionBookId(null)
+            setNotice(`改进建议「${contribution.title}」已提交，发布者可在协作收件箱审核。`)
+          }}
+        />
+      </Suspense>}
+      {showWordManager && <Suspense fallback={null}>
+        <WordManagerDialog
+          api={api}
+          wordbookId={selectedBook.id}
+          title={selectedBook.title}
+          totalWords={wordCount}
+          initialLevel={wordManagerLevel}
+          saving={wordSaving}
+          returnFocus={wordManagerReturnFocusRef.current}
+          onClose={() => setShowWordManager(false)}
+          onSave={saveManagedWord}
+          onMarkKnown={markManagedWordKnown}
+          onBatch={batchManagedWords}
+        />
+      </Suspense>}
       {publishDialog}
     </section>
   )
