@@ -35,12 +35,13 @@ html[data-js='1'] .seo-static-fallback {
   max-width: 52rem;
 }
 
-.home-guide-eyebrow {
+.home-guide-intro .home-guide-eyebrow {
   margin: 0;
   font-size: var(--text-xs, 0.78rem);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--ink);
+  color: color-mix(in srgb, var(--ink) 45%, var(--muted));
 }
 
 .home-guide-intro h2 {
@@ -79,7 +80,7 @@ html[data-js='1'] .seo-static-fallback {
   padding: 1rem 1.1rem;
   border: 1px solid var(--rule);
   border-radius: var(--radius-md, 0.65rem);
-  background: var(--surface);
+  background: var(--surface-solid);
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
@@ -96,7 +97,8 @@ html[data-js='1'] .seo-static-fallback {
 .home-guide-feature p {
   margin: 0;
   font-size: var(--text-sm, 0.9rem);
-  color: var(--muted);
+  color: var(--ink);
+  color: color-mix(in srgb, var(--ink) 45%, var(--muted));
   line-height: 1.65;
 }
 
@@ -123,7 +125,8 @@ html[data-js='1'] .seo-static-fallback {
 .home-guide-faq-item dd {
   margin: 0;
   font-size: var(--text-sm, 0.9rem);
-  color: var(--muted);
+  color: var(--ink);
+  color: color-mix(in srgb, var(--ink) 45%, var(--muted));
   line-height: 1.65;
 }
 

@@ -11,10 +11,29 @@ import {
 import { getWorkspaceApi, type AuthUser } from '../data/workspaceApi'
 import { rotateStudyClientId, setStudyClientId } from '../data/studyApi'
 import { clearAllWordbookStudyCaches } from '../data/wordbookStudyCache'
+import { readStorage, removeStorage, writeStorage } from '../lib/storage'
+
+/**
+ * Pure cosmetic UI render hint (never an authentication credential) used so
+ * public-only home sections render immediately on frame 0 for anonymous
+ * visitors without shifting the footer, while avoiding a flash for signed-in
+ * users during `/api/auth/me`.
+ */
+const AUTH_UI_HINT_KEY = 'vacab.auth.ui-hint'
+
+export function readSignedInUiHint(): boolean {
+  return readStorage<boolean>(AUTH_UI_HINT_KEY) === true
+}
+
+export function setSignedInUiHint(signedIn: boolean): void {
+  if (signedIn) writeStorage(AUTH_UI_HINT_KEY, true)
+  else removeStorage(AUTH_UI_HINT_KEY)
+}
 
 export type UseAuth = {
   user: AuthUser | null
   loading: boolean
+  likelySignedIn: boolean
   login: (username: string, password: string) => Promise<AuthUser>
   register: (username: string, password: string) => Promise<AuthUser>
   logout: () => Promise<void>
@@ -31,6 +50,7 @@ export async function completeLogout(
   clearStudyCache: () => void = clearAllWordbookStudyCaches,
 ) {
   await endServerSession()
+  setSignedInUiHint(false)
   clearStudyCache()
   rotateAnonymousId()
   reload()
@@ -49,11 +69,14 @@ export async function completeLogout(
 function useAuthState(): UseAuth {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [loading, setLoading] = useState(true)
+  const [likelySignedIn, setLikelySignedIn] = useState(readSignedInUiHint)
 
   useEffect(() => {
     const api = getWorkspaceApi()
     if (!api) {
       // Local-only mode (no backend configured): there is nobody to sign in as.
+      setSignedInUiHint(false)
+      setLikelySignedIn(false)
       setLoading(false)
       return
     }
@@ -61,11 +84,19 @@ function useAuthState(): UseAuth {
     api
       .me()
       .then((found) => {
-        if (active) setUser(found)
+        if (active) {
+          setUser(found)
+          setSignedInUiHint(Boolean(found))
+          setLikelySignedIn(Boolean(found))
+        }
       })
       .catch(() => {
         // Older backend without /api/auth, or an offline device: stay anonymous.
-        if (active) setUser(null)
+        if (active) {
+          setUser(null)
+          setSignedInUiHint(false)
+          setLikelySignedIn(false)
+        }
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -78,6 +109,7 @@ function useAuthState(): UseAuth {
   // clientId is retained for compatibility with the current data-partition API;
   // the server session, not this browser-readable value, is the auth credential.
   const adopt = useCallback((account: AuthUser) => {
+    setSignedInUiHint(true)
     clearAllWordbookStudyCaches()
     setStudyClientId(account.clientId)
     window.location.reload()
@@ -119,8 +151,8 @@ function useAuthState(): UseAuth {
   }, [])
 
   return useMemo(
-    () => ({ user, loading, login, register, logout, replaceUser }),
-    [user, loading, login, register, logout, replaceUser],
+    () => ({ user, loading, likelySignedIn, login, register, logout, replaceUser }),
+    [user, loading, likelySignedIn, login, register, logout, replaceUser],
   )
 }
 

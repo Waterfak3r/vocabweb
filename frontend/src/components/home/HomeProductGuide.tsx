@@ -8,8 +8,8 @@ import { useAuth } from '../../hooks/useAuth'
  * Signed-in users keep the focused workspace unchanged.
  */
 export function HomeProductGuide() {
-  const { user, loading } = useAuth()
-  if (loading || user) return null
+  const { user, loading, likelySignedIn } = useAuth()
+  if (user || (loading && likelySignedIn)) return null
 
   const { homeGuide, site } = seoContent
 
