@@ -50,6 +50,8 @@ function formatterOf(timeZone: string): Intl.DateTimeFormat {
   return formatter;
 }
 
+const MAX_DATE_MS = 8.64e15;
+
 /** Wall-clock minus UTC in ms. Real-world offsets change only on quarter-hour boundaries. */
 function zoneOffset(ms: number, timeZone: string): number {
   const bucket = Math.floor(ms / QUARTER_HOUR_MS);
@@ -72,6 +74,8 @@ function zoneOffset(ms: number, timeZone: string): number {
 
 /** Integer learning-day index: days since 1970-01-01 of (local wall clock − 4h). */
 export function learningDayOf(ms: number, timeZone: string): number {
+  // A corrupt stored timestamp must not take the whole projection down; it counts as the epoch.
+  if (!(Math.abs(ms) <= MAX_DATE_MS)) ms = 0;
   return Math.floor((ms + zoneOffset(ms, timeZone) - LEARNING_DAY_START_HOUR * HOUR_MS) / DAY_MS);
 }
 

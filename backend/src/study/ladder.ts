@@ -207,10 +207,11 @@ export function replayLadder(
       case "mark": // Manual override to an exact rung.
         level = event.level;
         if (event.retainedState) {
-          recognitionStreak = event.retainedState.recognitionStreak;
-          reviewIntervalDays = event.retainedState.reviewIntervalDays;
-          scheduledReviewAt = event.retainedState.nextReviewAt;
-          easeFactor = event.retainedState.easeFactor;
+          // A damaged baseline keeps safe defaults instead of writing NULL/NaN into NOT NULL columns.
+          recognitionStreak = event.retainedState.recognitionStreak ?? 0;
+          reviewIntervalDays = Number.isFinite(event.retainedState.reviewIntervalDays) ? event.retainedState.reviewIntervalDays : 0;
+          scheduledReviewAt = Number.isFinite(Date.parse(event.retainedState.nextReviewAt ?? "")) ? event.retainedState.nextReviewAt : undefined;
+          easeFactor = Number.isFinite(event.retainedState.easeFactor) ? event.retainedState.easeFactor : DEFAULT_EASE;
           relearning = event.retainedState.relearning;
           levelReachedAt = event.retainedState.levelReachedAt;
           restoredState = true;

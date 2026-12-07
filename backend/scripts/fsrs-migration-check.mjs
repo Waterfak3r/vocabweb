@@ -18,18 +18,29 @@ if (!file) {
   process.exit(2);
 }
 const now = Date.parse(option("--now", new Date().toISOString()));
+if (!Number.isFinite(now)) {
+  console.error("--now must be an ISO time");
+  process.exit(2);
+}
 const horizon = Number(option("--days", "14"));
 const db = new Database(file, { readonly: true, fileMustExist: true });
 
 const formatters = new Map();
-/** YYYY-MM-DD of the learning day (local wall clock minus 4 hours) in the given IANA zone. */
+/**
+ * YYYY-MM-DD of the learning day in the given IANA zone: the local calendar date, minus one day
+ * before 04:00 local. Wall-clock arithmetic (not "minus 4 UTC hours") keeps DST days right, the
+ * same rule as backend/src/study/learning-day.ts. Unreadable instants return undefined.
+ */
 function learningDayKey(ms, timeZone) {
+  if (!Number.isFinite(ms)) return undefined;
   let format = formatters.get(timeZone);
   if (!format) {
-    format = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+    format = new Intl.DateTimeFormat("en-CA", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit" });
     formatters.set(timeZone, format);
   }
-  return format.format(new Date(ms - 4 * 3_600_000));
+  const parts = Object.fromEntries(format.formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
+  const key = `${parts.year}-${parts.month}-${parts.day}`;
+  return Number(parts.hour) < 4 ? addDays(key, -1) : key;
 }
 function addDays(key, days) {
   return new Date(Date.parse(`${key}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
@@ -68,6 +79,8 @@ const fsrsLevels = [0, 0, 0, 0, 0];
 let suspended = 0;
 const legacyDue = Array(horizon + 1).fill(0);
 const fsrsDue = Array(horizon + 1).fill(0);
+// 标熟 (suspended) words leave automatic review by design, so they are compared separately.
+const suspendedLegacyDue = Array(horizon + 1).fill(0);
 let sameDueDay = 0;
 let bothScheduled = 0;
 for (const row of rows) {
@@ -84,7 +97,7 @@ for (const row of rows) {
   }
   for (let offset = 0; offset <= horizon; offset += 1) {
     const until = addDays(today, offset);
-    if (legacyKey && legacyKey <= until) legacyDue[offset] += 1;
+    if (legacyKey && legacyKey <= until) (row.fsrs_suspended ? suspendedLegacyDue : legacyDue)[offset] += 1;
     if (fsrsKey && fsrsKey <= until) fsrsDue[offset] += 1;
   }
 }
@@ -103,6 +116,9 @@ const report = {
   dueDayMatches: `${sameDueDay}/${bothScheduled}`,
   cumulativeDue: Object.fromEntries([0, 1, 3, 7, horizon].filter((offset, index, list) => offset <= horizon && list.indexOf(offset) === index)
     .map((offset) => [`+${offset}d`, { legacy: legacyDue[offset], fsrs: fsrsDue[offset] }])),
+  // Old-release due counts of words now marked 标熟 (out of automatic review, not in "legacy" above).
+  suspendedLegacyDue: Object.fromEntries([0, 1, 3, 7, horizon].filter((offset, index, list) => offset <= horizon && list.indexOf(offset) === index)
+    .map((offset) => [`+${offset}d`, suspendedLegacyDue[offset]])),
   failures,
 };
 console.log(JSON.stringify(report, null, 2));

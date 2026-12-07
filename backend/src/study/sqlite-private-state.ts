@@ -1027,6 +1027,10 @@ export function ensureFsrsProjection(db: Database.Database, now: Date): { rebuil
   return run.immediate();
 }
 
+export function readFsrsProjectionGeneration(db: Database.Database): string | undefined {
+  return (db.prepare("SELECT value FROM metadata WHERE key = ?").get(FSRS_PROJECTION_GENERATION_KEY) as { value: string } | undefined)?.value;
+}
+
 /** Record that the FSRS projection matches the given study generation (same write transaction). */
 export function markFsrsProjectionCurrent(db: Database.Database, generation: number): void {
   db.prepare(`

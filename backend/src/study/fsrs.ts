@@ -112,6 +112,7 @@ function nextOptions(memory: FsrsMemory | null, elapsedDays: number, seed: strin
 
 /** Legacy ease 1.3–2.8 maps onto FSRS difficulty 10–4 (the audit's agreed conversion). */
 export function difficultyFromEase(ease: number): number {
+  if (!Number.isFinite(ease)) ease = 2.5;
   return Math.min(10, Math.max(1, 10 - (ease - 1.3) * 4));
 }
 
@@ -153,20 +154,27 @@ function restoreRetained(state: MutableState, event: Extract<LearningEvent, { ki
   const retained = event.retainedState!;
   const snapshot = retained.fsrs;
   const tz = context.timeZone;
+  // Stored baselines may be damaged; unreadable instants and numbers fall back instead of throwing.
+  const dayOf = (iso: string | undefined) => {
+    const ms = iso ? Date.parse(iso) : Number.NaN;
+    return Number.isFinite(ms) ? learningDayOf(ms, tz) : undefined;
+  };
+  const count = (value: number | undefined) => (Number.isFinite(value) && value! >= 0 ? value! : 0);
   if (snapshot) {
-    state.memory = snapshot.stability !== undefined && snapshot.difficulty !== undefined
-      ? { stability: snapshot.stability, difficulty: snapshot.difficulty }
-      : null;
-    state.reps = snapshot.reps;
-    state.lapses = snapshot.lapses;
-    state.suspended = snapshot.suspended;
-    state.lastReviewDay = snapshot.lastReviewAt ? learningDayOf(Date.parse(snapshot.lastReviewAt), tz) : undefined;
-    state.dueDay = snapshot.dueAt ? learningDayOf(Date.parse(snapshot.dueAt), tz) : undefined;
-    state.scheduledDays = snapshot.scheduledDays;
-    state.relearning = snapshot.relearning;
-    state.firstLearnedDay = snapshot.firstLearnedAt ? learningDayOf(Date.parse(snapshot.firstLearnedAt), tz) : undefined;
-    state.pendingNew = snapshot.pendingNew
-      ? { day: learningDayOf(Date.parse(snapshot.pendingNew.at), tz), grade: snapshot.pendingNew.grade }
+    const validMemory = Number.isFinite(snapshot.stability) && snapshot.stability! > 0
+      && Number.isFinite(snapshot.difficulty) && snapshot.difficulty! >= 1 && snapshot.difficulty! <= 10;
+    state.memory = validMemory ? { stability: snapshot.stability!, difficulty: snapshot.difficulty! } : null;
+    state.reps = count(snapshot.reps);
+    state.lapses = count(snapshot.lapses);
+    state.suspended = snapshot.suspended === true;
+    state.lastReviewDay = dayOf(snapshot.lastReviewAt);
+    state.dueDay = dayOf(snapshot.dueAt);
+    state.scheduledDays = count(snapshot.scheduledDays);
+    state.relearning = snapshot.relearning === true;
+    state.firstLearnedDay = dayOf(snapshot.firstLearnedAt);
+    const pendingDay = dayOf(snapshot.pendingNew?.at);
+    state.pendingNew = snapshot.pendingNew && pendingDay !== undefined
+      ? { day: pendingDay, grade: snapshot.pendingNew.grade }
       : undefined;
     return;
   }
@@ -184,11 +192,11 @@ function restoreRetained(state: MutableState, event: Extract<LearningEvent, { ki
     state.relearning = false;
     return;
   }
-  const interval = Math.max(1, retained.reviewIntervalDays || 1);
+  const interval = Number.isFinite(retained.reviewIntervalDays) ? Math.max(1, retained.reviewIntervalDays) : 1;
   state.memory = { stability: interval, difficulty: difficultyFromEase(retained.easeFactor) };
   state.reps = Math.max(state.reps, event.level);
   state.lastReviewDay = day;
-  state.dueDay = retained.nextReviewAt ? learningDayOf(Date.parse(retained.nextReviewAt), tz) : day + interval;
+  state.dueDay = dayOf(retained.nextReviewAt) ?? day + interval;
   state.scheduledDays = Math.max(1, state.dueDay - day);
   state.relearning = retained.relearning;
   state.firstLearnedDay ??= day;
@@ -240,6 +248,7 @@ export function replayFsrs(
     switch (event.kind) {
       case "new": {
         const grade = gradeOfVerdict(event.verdict);
+        if (grade < 3) state.suspended = false;
         if (state.memory) {
           rate(state, day, grade, seed);
         } else if (grade === 3) {
@@ -252,6 +261,9 @@ export function replayFsrs(
       }
       case "flashcard": {
         const grade = gradeOfVerdict(event.verdict);
+        // A miss after 标熟 means the word is not mastered after all. The ladder release kept marked
+        // words in long-term review and demoted them on such a miss; keep that word in review too.
+        if (grade < 3) state.suspended = false;
         const firstGrade = !state.memory && state.pendingNew?.day === day ? state.pendingNew.grade : grade;
         rate(state, day, firstGrade, seed);
         break;
@@ -452,10 +464,12 @@ export function previewReview(
   const options = nextOptions(memory, elapsed, seedOf(word, state.reps));
   const at = (grade: FsrsGrade) => new Date(learningDayStart(day + options[grade].interval, timeZone)).toISOString();
   const pending = !memory && state.pendingNew?.day === day ? state.pendingNew.grade : undefined;
+  // A new word's first non-know answer today fixes the grade it enters memory with (see replayFsrs),
+  // so every button leads to that same date.
   return {
     alreadyRatedToday: false,
-    unknown: at(1),
-    vague: at(pending ? Math.min(pending, 2) as FsrsGrade : 2),
+    unknown: at(pending ?? 1),
+    vague: at(pending ?? 2),
     know: at(pending ?? 3),
   };
 }

@@ -658,6 +658,11 @@ test("SQLite indexed round selection preserves protected, backlog, and ahead sem
   for (const word of futureWords) {
     await store.recordEvent(CLIENT, { kind: "new", wordbookId: futureBook.id, wordId: word.id, verdict: "know" });
   }
+  // Words rated today would not move if reviewed again today, so ahead-review leaves them out...
+  const sameDay = await store.startStudyRound(CLIENT, { wordbookId: futureBook.id, mode: "review", scope: "ahead" });
+  assert.deepEqual(sameDay?.round.wordIds ?? [], []);
+  // ...and offers them the next learning day, before they are due.
+  now = new Date("2026-01-02T12:00:00.000Z");
   const ahead = await store.startStudyRound(CLIENT, { wordbookId: futureBook.id, mode: "review", scope: "ahead" });
   assert.deepEqual(ahead?.round.wordIds, futureWords.map((word) => word.id));
   store.close();

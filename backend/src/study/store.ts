@@ -132,8 +132,10 @@ export function effectiveStudyPreferences(stored: WordbookStudyPreferences | und
   const preferences = clone(stored ?? DEFAULT_WORDBOOK_STUDY_PREFERENCES);
   for (const mode of ["new", "review"] as const) {
     const current = preferences.modes[mode];
+    // Order matters: the old release saved re-ticked exercises at the end, so a reversed list was
+    // a manual choice. The frontend applies the same exact-order rule.
     const legacyDefault = current.exerciseTypes.length === LEGACY_DEFAULT_EXERCISES.length
-      && LEGACY_DEFAULT_EXERCISES.every((exercise) => current.exerciseTypes.includes(exercise));
+      && LEGACY_DEFAULT_EXERCISES.every((exercise, index) => current.exerciseTypes[index] === exercise);
     if (!current.exerciseTypesCustomized && legacyDefault) current.exerciseTypes = ["self-rating"];
   }
   return preferences;
@@ -552,6 +554,9 @@ export abstract class BaseStore implements StudyStore {
       });
       if (usedRoundIds.has(round.id)) round.id = randomUUID();
       usedRoundIds.add(round.id);
+      // Undo entries hold pre-merge event, word and task ids; replaying one against the account
+      // could retract the account's own history. Answers given before sign-in are final.
+      delete round.undo;
     }
     target.wordbooks.push(...incoming.wordbooks);
     target.events.push(...incoming.events);
@@ -1694,7 +1699,9 @@ export abstract class BaseStore implements StudyStore {
           selected = book.words
             .filter((word) => {
               const wordState = studyStateOf(states, word.id);
-              return wordState.level > 0 && !wordState.suspended && Boolean(wordState.nextReviewAt) && !isReviewDue(wordState, now);
+              // A word already rated today would not move (one memory update per learning day).
+              return wordState.level > 0 && !wordState.suspended && Boolean(wordState.nextReviewAt) && !isReviewDue(wordState, now)
+                && wordState.lastReviewDay !== today;
             })
             .sort((left, right) => dueTimestamp(studyStateOf(states, left.id)) - dueTimestamp(studyStateOf(states, right.id)))
             .slice(0, groupSize);
@@ -1934,6 +1941,8 @@ export abstract class BaseStore implements StudyStore {
       const firstWordId = round.queue[0]!.wordId;
       const moved = round.queue.filter((task) => task.wordId === firstWordId);
       round.queue = [...round.queue.filter((task) => task.wordId !== firstWordId), ...moved];
+      // Undo entries restore the queue as it was before each answer; after a reorder they no longer apply.
+      delete round.undo;
       round.revision += 1;
       round.updatedAt = this.now().toISOString();
       round.expiresAt = new Date(this.now().getTime() + STUDY_ROUND_TTL_MS).toISOString();
@@ -2027,6 +2036,12 @@ export abstract class BaseStore implements StudyStore {
       if (!round || Date.parse(round.expiresAt) <= this.now().getTime()) return { kind: "not-found" };
       const entry = round.undo?.at(-1);
       if (round.revision !== revision || !entry || entry.revisionAfter !== round.revision) {
+        return { kind: "conflict", round: this.studyRoundView(state, client, round) };
+      }
+      // Reopening a finished round must not leave two active rounds of the same kind.
+      if (round.completedAt && client.studyRounds.some((other) => other.id !== round.id && !other.completedAt
+        && Date.parse(other.expiresAt) > this.now().getTime()
+        && other.wordbookId === round.wordbookId && other.mode === round.mode && other.scope === round.scope)) {
         return { kind: "conflict", round: this.studyRoundView(state, client, round) };
       }
       const retracted = new Set(entry.eventIds);

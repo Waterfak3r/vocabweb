@@ -30,6 +30,7 @@ import {
   ensureFsrsProjection,
   loadPrivateClients,
   markFsrsProjectionCurrent,
+  readFsrsProjectionGeneration,
   readFsrsCutover,
   migrateImportDraftEntriesIfNeeded,
   migratePrivateStateIfNeeded,
@@ -223,10 +224,21 @@ export class SqliteStudyStore extends BaseStore {
   }
 
   async backup(destinationFile: string): Promise<void> {
-    const db = await this.open();
     const destination = resolve(destinationFile);
     await mkdir(dirname(destination), { recursive: true });
-    await db.backup(destination);
+    if (this.database?.open) {
+      await this.database.backup(destination);
+      return;
+    }
+    // Snapshot without open(): that would add this release's columns to a database an older
+    // release still serves. The backup must be a byte-level copy of what is there now.
+    const db = new Database(this.databaseFile, { fileMustExist: true });
+    try {
+      db.pragma("busy_timeout = 5000");
+      await db.backup(destination);
+    } finally {
+      db.close();
+    }
   }
 
   /**
@@ -779,7 +791,7 @@ export class SqliteStudyStore extends BaseStore {
 
   override async getUserAvatarByVersion(version: string): Promise<AccountAvatar | null> {
     return await this.serialize(async () => {
-      const db = await this.open();
+      const db = await this.ensureInitialized();
       const row = db.prepare(`
         SELECT a.mime_type, a.data, a.version, a.updated_at
         FROM user_avatars a
@@ -799,7 +811,7 @@ export class SqliteStudyStore extends BaseStore {
 
   override async getUserAvatar(userId: string): Promise<AccountAvatar | null> {
     return await this.serialize(async () => {
-      const db = await this.open();
+      const db = await this.ensureInitialized();
       const row = db.prepare(`
         SELECT mime_type, data, version, updated_at
         FROM user_avatars
@@ -818,7 +830,7 @@ export class SqliteStudyStore extends BaseStore {
 
   override async setUserAvatar(userId: string, input: AccountAvatarInput | null): Promise<AccountUser | null> {
     return await this.serialize(async () => {
-      const db = await this.open();
+      const db = await this.ensureInitialized();
       const row = db.prepare(`
         SELECT u.id, u.username, u.password_hash, u.client_id, u.role, u.created_at,
                a.version AS avatar_version
@@ -886,8 +898,13 @@ export class SqliteStudyStore extends BaseStore {
     const today = learningDayOf(context.now.getTime(), tz);
     if (context.mode === "new") {
       const completedToday = (db.prepare(`
-        SELECT COUNT(*) AS count FROM study_states
-        WHERE client_id = ? AND wordbook_id = ? AND fsrs_first_learned_at >= ? AND fsrs_first_learned_at < ?
+        SELECT COUNT(*) AS count FROM study_states s
+        JOIN wordbook_words w
+          ON w.client_id = s.client_id
+          AND w.wordbook_id = s.wordbook_id
+          AND w.id = s.wordbook_word_id
+          AND w.deleted_at IS NULL
+        WHERE s.client_id = ? AND s.wordbook_id = ? AND s.fsrs_first_learned_at >= ? AND s.fsrs_first_learned_at < ?
       `).get(
         context.clientId,
         context.wordbookId,
@@ -931,9 +948,10 @@ export class SqliteStudyStore extends BaseStore {
       return (db.prepare(`
         SELECT s.wordbook_word_id AS id ${base}
           AND s.fsrs_due > ?
+          AND (s.fsrs_last_review_at IS NULL OR s.fsrs_last_review_at < ?)
         ORDER BY s.fsrs_due, w.position
         LIMIT ?
-      `).all(context.clientId, context.wordbookId, context.now.toISOString(), context.groupSize) as Array<{ id: string }>).map((row) => row.id);
+      `).all(context.clientId, context.wordbookId, context.now.toISOString(), new Date(learningDayStart(today, tz)).toISOString(), context.groupSize) as Array<{ id: string }>).map((row) => row.id);
     }
 
     const due = db.prepare(`
@@ -1128,10 +1146,13 @@ export class SqliteStudyStore extends BaseStore {
   }
 
   private bumpStudyGeneration(db: Database.Database): number {
+    const previous = this.readStudyGeneration(db);
     db.prepare("UPDATE metadata SET value = CAST(value AS INTEGER) + 1 WHERE key = ?").run(STUDY_STATE_GENERATION_KEY);
     const generation = this.readStudyGeneration(db);
     // This release keeps fsrs_* columns current in the same transaction; an older release would not.
-    markFsrsProjectionCurrent(db, generation);
+    // Only carry the marker forward when the projection already matched: if an older release wrote
+    // in between, the mismatch must survive so the next start rebuilds the projection.
+    if (readFsrsProjectionGeneration(db) === String(previous)) markFsrsProjectionCurrent(db, generation);
     return generation;
   }
 
