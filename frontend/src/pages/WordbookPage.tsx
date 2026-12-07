@@ -83,6 +83,7 @@ import { useModalDialog } from '../hooks/useModalDialog'
 import {
   isReviewDue,
   levelOf,
+  localLearningDay,
   reviewPriority,
   type ReviewSchedule,
   type ReviewScheduleEntry,
@@ -227,7 +228,10 @@ function deriveStudyEntries(entries: WorkspaceEntry[], reviewSchedule: ReviewSch
   const isReviewLevel = (entry: WorkspaceEntry) => levelOf(entry) > 0
   const byReviewPriority = (left: WorkspaceEntry, right: WorkspaceEntry) => reviewPriority(left, reviewSchedule) - reviewPriority(right, reviewSchedule)
   const reviewDueEntries = entries.filter((entry) => isReviewDue(entry, reviewNow, reviewSchedule)).sort(byReviewPriority)
-  const reviewAheadEntries = entries.filter((entry) => isReviewLevel(entry) && !entry.suspended && !isReviewDue(entry, reviewNow, reviewSchedule)).sort(byReviewPriority)
+  // Words touched today would not move if reviewed again today; the server leaves them out too.
+  const today = localLearningDay(reviewNow.getTime())
+  const touchedToday = (entry: WorkspaceEntry) => Boolean(entry.lastStudiedAt) && localLearningDay(Date.parse(entry.lastStudiedAt!)) === today
+  const reviewAheadEntries = entries.filter((entry) => isReviewLevel(entry) && !entry.suspended && !isReviewDue(entry, reviewNow, reviewSchedule) && !touchedToday(entry)).sort(byReviewPriority)
   // Dictation is optional spelling practice for any learned word.
   const dictationEntries = entries
     .filter((entry) => levelOf(entry) >= 1)
@@ -1667,6 +1671,31 @@ type StudySettingsDialogProps = {
 }
 
 /** The one place for every study setting of the current wordbook and account. */
+/**
+ * 每组词数 keeps what the learner is typing (empty, "1" on the way to "15") as a draft. Values in
+ * range save at once; anything else is clamped to 5–100 only when the field loses focus.
+ */
+function GroupSizeInput({ value, onCommit }: { value: number; onCommit: (value: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const inRange = (text: string) => /^\d+$/.test(text) && Number(text) >= 5 && Number(text) <= 100
+  return <input
+    type="number"
+    min="5"
+    max="100"
+    inputMode="numeric"
+    value={draft ?? String(value)}
+    onChange={(event) => {
+      const text = event.target.value
+      setDraft(text)
+      if (inRange(text)) onCommit(Number(text))
+    }}
+    onBlur={() => {
+      if (draft !== null && !inRange(draft)) onCommit(Number(draft) || value)
+      setDraft(null)
+    }}
+  />
+}
+
 function StudySettingsDialog({
   section: initialSection,
   preferences,
@@ -1740,7 +1769,7 @@ function StudySettingsDialog({
       </nav>
       {section === 'plan' ? <div className="study-plan-settings">
         <label><span><strong>每日新词</strong><small>每天计划学习的未学习单词数</small></span><input type="number" min="0" max="999" inputMode="numeric" value={preferences.plan.newWords} onChange={(event) => updatePlan('newWords', Number(event.target.value))} /><em>词</em></label>
-        <label><span><strong>每组词数</strong><small>每组学完会看到错词和今天剩余任务，5–100</small></span><input type="number" min="5" max="100" inputMode="numeric" value={preferences.plan.groupSize ?? DEFAULT_GROUP_SIZE} onChange={(event) => updateGroupSize(Number(event.target.value))} /><em>词</em></label>
+        <label><span><strong>每组词数</strong><small>每组学完会看到错词和今天剩余任务，5–100</small></span><GroupSizeInput value={preferences.plan.groupSize ?? DEFAULT_GROUP_SIZE} onCommit={updateGroupSize} /><em>词</em></label>
         <label><span><strong>每日听写</strong><small>每轮听写抽取的单词数</small></span><input type="number" min="0" max="999" inputMode="numeric" value={preferences.plan.dictation} onChange={(event) => updatePlan('dictation', Number(event.target.value))} /><em>词</em></label>
         <label><span><strong>每日积压上限</strong><small>标准复习中最多混入的历史过期单词；设为 0 可完全隔离</small></span><input type="number" min="0" max="999" inputMode="numeric" value={preferences.plan.backlogReviews} onChange={(event) => updatePlan('backlogReviews', Number(event.target.value))} /><em>词</em></label>
         {preferences.plan.newWords >= 200 && <p className="study-load-warning">当前新词量较高。新词之后的复习量会随之增加，建议按长期可坚持的复习量调整计划。</p>}

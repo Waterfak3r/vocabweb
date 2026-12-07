@@ -60,6 +60,15 @@ describe('saved dictation progress', () => {
     expect(restored?.answers).toHaveLength(1)
   })
 
+  it('does not ask again for a word that passed just before the window closed', () => {
+    // Closed on the feedback screen: the word already passed but was still at the queue head.
+    const restored = restoreDictationProgress({
+      deckIds: ['a', 'b'], queueIds: ['a', 'b'], streaks: { a: 2 }, passedIds: ['a'], troubleIds: [],
+      answers: [{ itemId: 'a', word: 'a', given: 'a', grade: 'correct' }], savedAt: new Date().toISOString(),
+    }, [item('a'), item('b')])
+    expect(restored?.queue.map((entry) => entry.id)).toEqual(['b'])
+  })
+
   it('ignores progress whose words are all gone', () => {
     expect(restoreDictationProgress({
       deckIds: ['gone'], queueIds: ['gone'], streaks: {}, passedIds: [], troubleIds: [], answers: [], savedAt: new Date().toISOString(),

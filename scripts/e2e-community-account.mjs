@@ -540,8 +540,16 @@ async function main() {
     await studyDialog.getByRole("button", { name: "关闭学习窗口" }).focus();
     await owner.keyboard.press("Shift+Tab");
     assert.equal(await studyDialog.evaluate((dialog) => dialog.contains(document.activeElement)), true);
-    await studyDialog.getByRole("button", { name: "认识", exact: true }).click();
-    await studyDialog.getByText("看词选义", { exact: false }).waitFor();
+    // Rating buttons carry the next-review date ("不认识 后天"), so match the verdict prefix.
+    const unknownButton = studyDialog.locator("button.study-verdict.unknown");
+    assert.match(await unknownButton.innerText(), /^不认识/);
+    await unknownButton.click();
+    await studyDialog.getByText("已记为不认识", { exact: true }).waitFor();
+    await studyDialog.getByRole("button", { name: /继续（Enter）/ }).click();
+    // The miss is saved, the word comes back for a retry in this round, and the answer can be undone.
+    await studyDialog.locator("button.study-verdict.unknown").waitFor();
+    await studyDialog.locator("button.study-undo:not([disabled])").waitFor();
+    await studyDialog.getByText(/已完成 0 \/ 1 词/).waitFor();
     await owner.waitForTimeout(200);
     await owner.keyboard.press("Escape");
     await studyDialog.waitFor({ state: "hidden" });
@@ -549,7 +557,8 @@ async function main() {
     assert.equal(await studyTrigger.evaluate((trigger) => trigger === document.activeElement), true);
     assert.notEqual(await owner.evaluate(() => document.body.style.overflow), "hidden");
 
-    const reviewTrigger = owner.locator(".quick-actions > button", { hasText: "复习巩固" });
+    // With nothing due yet, 最近学习 → 继续学习 is the review entry (the quick-action column is gone).
+    const reviewTrigger = owner.locator(".recent-study > header button", { hasText: "继续学习" });
     await reviewTrigger.click();
     const reviewDialog = owner.getByRole("dialog", { name: "复习巩固悬浮窗口" });
     await reviewDialog.waitFor();

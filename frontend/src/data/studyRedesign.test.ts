@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { isReviewDue } from './reviewSchedule'
 import { DEFAULT_DICTATION_STREAK, DEFAULT_STUDY_PREFERENCES, dictationStreakOf, effectiveExerciseTypes } from './studyPreferences'
 import { dueLabel } from '../features/flashcards/SyncedFlashcardRound'
@@ -10,6 +10,8 @@ describe('study redesign defaults', () => {
     expect(effectiveExerciseTypes(['self-rating', 'meaning-choice'])).toEqual(['self-rating'])
     expect(effectiveExerciseTypes(['self-rating', 'meaning-choice'], true)).toEqual(['self-rating', 'meaning-choice'])
     expect(effectiveExerciseTypes(['meaning-choice'])).toEqual(['meaning-choice'])
+    // The old release appended re-ticked exercises, so the reversed order was a manual choice.
+    expect(effectiveExerciseTypes(['meaning-choice', 'self-rating'])).toEqual(['meaning-choice', 'self-rating'])
   })
 
   it('defaults dictation to two consecutive correct answers', () => {
@@ -35,5 +37,19 @@ describe('study redesign defaults', () => {
     expect(dueLabel(at(9), now)).toBe('9 天后')
     expect(dueLabel(at(90), now)).toBe('3 个月后')
     expect(dueLabel(at(365), now)).toBe('1 年后')
+  })
+
+  it('counts learning days, not 24-hour blocks, across a DST change', () => {
+    vi.stubEnv('TZ', 'America/New_York')
+    try {
+      // 04:30 EDT on Oct 31 to 04:00 EST on Nov 1 is 24.5 hours but one learning day.
+      expect(dueLabel('2026-11-01T09:00:00.000Z', Date.parse('2026-10-31T08:30:00.000Z'))).toBe('明天')
+      // Spring forward: 23 hours, still one learning day.
+      expect(dueLabel('2026-03-09T08:00:00.000Z', Date.parse('2026-03-08T09:00:00.000Z'))).toBe('明天')
+      // At 03:30 local it is still the previous learning day: 04:00 the same morning is 明天.
+      expect(dueLabel('2026-10-31T08:00:00.000Z', Date.parse('2026-10-31T07:30:00.000Z'))).toBe('明天')
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

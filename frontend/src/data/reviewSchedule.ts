@@ -10,6 +10,16 @@ export type ReviewSchedule = {
   maxDays: number
 }
 
+/**
+ * Learning-day number in the browser's zone: days start at 04:00 local, like the server's
+ * per-user learning day. Calendar arithmetic keeps 23/25-hour DST days at exactly one day.
+ */
+export function localLearningDay(ms: number): number {
+  const local = new Date(ms)
+  const day = Date.UTC(local.getFullYear(), local.getMonth(), local.getDate()) / 86_400_000
+  return local.getHours() < 4 ? day - 1 : day
+}
+
 export const DEFAULT_REVIEW_SCHEDULE: ReviewSchedule = {
   learningDays: 1,
   familiarDays: 3,

@@ -4,6 +4,7 @@ import { EmptyState } from '../../components/ui/EmptyState'
 import { Flashcard } from '../../components/word/Flashcard'
 import { ShortcutHint } from '../../components/word/ShortcutHint'
 import type { EnglishAccent } from '../../data/pronunciationPreferences'
+import { localLearningDay } from '../../data/reviewSchedule'
 import type { FlashcardDisplayPreferences } from '../../data/studyPreferences'
 import { shortcutLabel, type StudyShortcutPreferences } from '../../data/studyShortcuts'
 import {
@@ -38,12 +39,11 @@ function scopeLabel(scope: StudyRoundScope, mode: StudyRoundMode) {
   return '今日任务'
 }
 
-const DAY_MS = 86_400_000
-
 /** Plain-language distance to a due instant (the 04:00 start of a learning day). */
 export function dueLabel(due: string | undefined, now = Date.now()) {
-  if (!due) return ''
-  const days = Math.ceil((Date.parse(due) - now) / DAY_MS)
+  const dueMs = due ? Date.parse(due) : Number.NaN
+  if (!Number.isFinite(dueMs)) return ''
+  const days = localLearningDay(dueMs) - localLearningDay(now)
   if (days <= 0) return '今天'
   if (days === 1) return '明天'
   if (days === 2) return '后天'
@@ -192,8 +192,19 @@ export function SyncedFlashcardRound({
     }
   }, [api, busy, onProgressCommitted, refreshAfterConflict, round, task])
 
+  // A 不认识/模糊 verdict or a picked option is only local until 继续 sends it. Undoing then just
+  // takes that choice back; it must not reach the server and retract the previous card's answer.
+  const localChoicePending = Boolean(pendingVerdict || selectedOption)
+  const canUndo = localChoicePending || Boolean(round?.canUndo)
   const undo = useCallback(async () => {
-    if (!api || !round || busy || !round.canUndo) return
+    if (busy) return
+    if (localChoicePending) {
+      setPendingVerdict(null)
+      setSelectedOption(null)
+      setFlipped(false)
+      return
+    }
+    if (!api || !round || !round.canUndo) return
     setBusy(true)
     setError('')
     try {
@@ -212,7 +223,7 @@ export function SyncedFlashcardRound({
     } finally {
       setBusy(false)
     }
-  }, [api, busy, onProgressCommitted, refreshAfterConflict, round])
+  }, [api, busy, localChoicePending, onProgressCommitted, refreshAfterConflict, round])
 
   const roundFinished = Boolean(round && round.wordIds.length > 0 && (round.queue.length === 0 || round.completedAt))
   useEffect(() => {
@@ -269,7 +280,7 @@ export function SyncedFlashcardRound({
   const undoKey = Object.values(shortcuts).includes('z') ? null : 'z'
   const shortcutBindings = useMemo(() => {
     if (resumeDecisionPending || busy) return []
-    const undoBinding = undoKey && round?.canUndo ? [{ key: undoKey, action: () => { void undo() } }] : []
+    const undoBinding = undoKey && canUndo ? [{ key: undoKey, action: () => { void undo() } }] : []
     if (!task) return undoBinding
     const continueReady = Boolean(pendingVerdict || selectedOption)
     if (continueReady) {
@@ -303,7 +314,7 @@ export function SyncedFlashcardRound({
       { key: shortcuts.mastered, action: () => { void commit('mastered') } },
       { key: shortcuts.flip, action: () => setFlipped((value) => !value) },
     ]
-  }, [busy, chooseOption, commit, continueFeedback, pendingVerdict, pronounce, resumeDecisionPending, round?.canUndo, selectedOption, shortcuts, showUncertainAnswer, task, undo, undoKey])
+  }, [busy, chooseOption, commit, continueFeedback, pendingVerdict, pronounce, resumeDecisionPending, canUndo, selectedOption, shortcuts, showUncertainAnswer, task, undo, undoKey])
   useKeyboardShortcuts(shortcutBindings, Boolean(round) && !resumeDecisionPending)
 
   if (loading) {
@@ -376,7 +387,7 @@ export function SyncedFlashcardRound({
     <div className="workspace-study-progress synced-round-progress">
       <span>{scopeLabel(scope, mode)} · {taskLabel}</span>
       <span className="synced-round-progress-end">
-        <button type="button" className="study-undo" disabled={busy || !round.canUndo} onClick={() => { void undo() }}>
+        <button type="button" className="study-undo" disabled={busy || !canUndo} onClick={() => { void undo() }}>
           撤销{undoKey ? <b aria-hidden="true">Z</b> : null}
         </button>
         <strong>已完成 {completedCount} / {round.wordIds.length} 词</strong>
@@ -411,6 +422,7 @@ export function SyncedFlashcardRound({
         { keys: 'Enter', action: '继续' },
         { keys: shortcutLabel(shortcuts.pronounce), action: '发音' },
         { keys: shortcutLabel(shortcuts.mastered), action: '标熟' },
+        ...(undoKey ? [{ keys: 'Z', action: '改选' }] : []),
       ] : [
         { keys: shortcutLabel(shortcuts.unknown), action: '不认识' },
         { keys: shortcutLabel(shortcuts.vague), action: '模糊' },

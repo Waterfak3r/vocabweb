@@ -103,7 +103,9 @@ export function restoreDictationProgress(saved: SavedDictationProgress | null, p
   if (!saved) return null
   const byId = new Map(pool.map((item) => [item.id, item]))
   const deck = saved.deckIds.flatMap((id) => byId.get(id) ?? [])
-  const queue = saved.queueIds.flatMap((id) => byId.get(id) ?? [])
+  // A word that passed on the feedback screen is still at the queue head until 继续; skip it.
+  const passed = new Set(saved.passedIds)
+  const queue = saved.queueIds.filter((id) => !passed.has(id)).flatMap((id) => byId.get(id) ?? [])
   if (!deck.length || !queue.length) return null
   const known = new Set(deck.map((item) => item.id))
   return {
