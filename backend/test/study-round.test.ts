@@ -85,6 +85,7 @@ test("study rounds preserve exact cross-device order and require both enabled ex
           showPhonetic: true,
           autoPlayAudio: false,
           exerciseTypes: ["self-rating", "meaning-choice"],
+          exerciseTypesCustomized: true,
         },
         review: {
           meaningPreference: "en",
@@ -92,6 +93,7 @@ test("study rounds preserve exact cross-device order and require both enabled ex
           showPhonetic: true,
           autoPlayAudio: false,
           exerciseTypes: ["self-rating", "meaning-choice"],
+          exerciseTypesCustomized: true,
         },
         dictation: {
           meaningPreference: "en",
@@ -346,7 +348,8 @@ test("tiered review protects timely checkpoints and caps historical backlog", as
       },
     },
   });
-  now = new Date("2026-01-20T08:00:00.000Z");
+  // "recent" (learned Jan 18, three-day first interval) is due today; the Jan 1 words are 17 days overdue.
+  now = new Date("2026-01-21T08:00:00.000Z");
 
   const dashboard = await store.getDashboard(CLIENT, book.id);
   assert.deepEqual(dashboard?.reviewBreakdown, { protected: 1, regular: 0, backlog: 3, scheduled: 2 });
@@ -418,7 +421,7 @@ test("completed daily new-word plans can open a separate ahead-learning batch", 
   assert.ok(ahead!.round.wordIds.every((wordId) => !standard.wordIds.includes(wordId)));
 });
 
-test("a vague judgment keeps the rung, shortens the checkpoint, and requeues the task", async () => {
+test("a vague judgment rates Hard, keeps the word in memory, and requeues the task", async () => {
   let now = new Date("2026-04-01T08:00:00.000Z");
   const store = new InMemoryStudyStore({ now: () => new Date(now) });
   const book = await store.createMyWordbook(CLIENT, { title: "Vague", words: [entry("ambiguous")] });
@@ -467,7 +470,10 @@ test("a vague judgment keeps the rung, shortens the checkpoint, and requeues the
   assert.equal(learned.kind, "updated");
   assert.equal((await store.listWords(CLIENT, book.id))![0]!.level, 1);
 
-  now = new Date("2026-04-02T08:00:00.000Z");
+  // The first rating of the day was "vague", so the new word enters memory as Hard (short interval).
+  const learnedState = (await store.listWords(CLIENT, book.id))![0]!;
+  assert.ok(learnedState.reviewIntervalDays <= 2);
+  now = new Date(Date.parse(learnedState.nextReviewAt!) + 3_600_000);
   let review = (await store.startStudyRound(CLIENT, { wordbookId: book.id, mode: "review" }))!.round;
   const reviewVague = await store.answerStudyRound(CLIENT, review.id, {
     taskId: review.queue[0]!.id,
@@ -478,12 +484,14 @@ test("a vague judgment keeps the rung, shortens the checkpoint, and requeues the
   assert.equal(reviewVague.kind, "updated");
   review = reviewVague.kind === "updated" ? reviewVague.round : review;
   const afterVague = (await store.listWords(CLIENT, book.id))![0]!;
-  assert.equal(afterVague.level, 1);
-  assert.equal(afterVague.reviewIntervalDays, 1);
-  assert.equal(afterVague.nextReviewAt, "2026-04-03T08:00:00.000Z");
+  assert.ok(afterVague.level >= 1);
+  assert.ok(afterVague.reviewIntervalDays >= 1);
+  assert.ok(Date.parse(afterVague.nextReviewAt!) > now.getTime());
+  // A same-day retry is still shown, but it no longer changes the schedule.
   assert.equal(review.queue.length, 1);
-  assert.equal(review.currentWord?.level, 1);
-  assert.equal(review.currentWord?.reviewIntervalDays, 1);
+  assert.equal(review.currentWord?.level, afterVague.level);
+  await store.answerStudyRound(CLIENT, review.id, { taskId: review.queue[0]!.id, response: "know", operationId: randomUUID(), revision: review.revision });
+  assert.equal((await store.listWords(CLIENT, book.id))![0]!.nextReviewAt, afterVague.nextReviewAt);
 });
 
 test("marking a visible round word mastered skips every remaining exercise and records L4", async () => {
@@ -497,7 +505,8 @@ test("marking a visible round word mastered skips every remaining exercise and r
   assert.ok(started);
   const initial = started!.round;
   const task = initial.queue[0]!;
-  assert.equal(initial.queue.filter((item) => item.wordId === task.wordId).length, 2);
+  // Default rounds only ask the self-rating exercise.
+  assert.equal(initial.queue.filter((item) => item.wordId === task.wordId).length, 1);
 
   const operationId = randomUUID();
   const result = await store.answerStudyRound(CLIENT, initial.id, {
@@ -514,7 +523,9 @@ test("marking a visible round word mastered skips every remaining exercise and r
   assert.ok(updated.completedWordIds.includes(task.wordId));
   assert.equal(updated.queue[0]?.wordId === task.wordId, false);
   assert.equal(words.find((word) => word.id === task.wordId)?.level, 0);
-  assert.equal((await store.listWords(CLIENT, book.id))!.find((word) => word.id === task.wordId)?.level, 4);
+  const marked = (await store.listWords(CLIENT, book.id))!.find((word) => word.id === task.wordId);
+  assert.equal(marked?.level, 4);
+  assert.equal(marked?.suspended, true);
 
   const repeated = await store.answerStudyRound(CLIENT, initial.id, {
     taskId: task.id,

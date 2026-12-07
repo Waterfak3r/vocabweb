@@ -3,6 +3,7 @@ import { isJsonObject } from "./validation.js";
 import { catalogDiffStats, diffCatalogWords } from "./collaboration.js";
 import { isAccountAvatarVersion, isStoredAccountAvatar } from "../account-avatar.js";
 import type {
+  RetainedReviewState,
   AccountAvatar, AccountUser, CatalogCard, CatalogContribution, CatalogRevision, CatalogRevisionSummary, CatalogWordbook, ImportDraft, LearningEvent, LevelCounts, MyWordbook, MyWordbookCard,
   ReviewSchedule, StudiedWord, StudyMeaning, StudyRound, StudyWordEntry, LearningQueueItem, SyncedStudySettings,
   WordLearningStatus, WordLevel, WordbookProgress, WordbookStudyPreferences, WordbookWord,
@@ -32,6 +33,11 @@ export interface State {
   /** JSON/memory avatar payloads. SQLite keeps this map empty and reads its BLOB table lazily. */
   userAvatars: Record<string, AccountAvatar>;
   sessions: SessionRecord[];
+  /**
+   * When this data first ran with FSRS scheduling. Words answered before it keep their legacy due
+   * day after conversion. Absent in data created without the ladder era (and in memory tests).
+   */
+  fsrsCutoverAt?: string;
 }
 export const EMPTY = (): State => ({ version: 6, catalog: [], revisions: [], contributions: [], clients: {}, users: [], userAvatars: {}, sessions: [] });
 export const RETENTION_MS = 90 * 86_400_000;
@@ -79,14 +85,14 @@ export const DEFAULT_WORDBOOK_STUDY_PREFERENCES: WordbookStudyPreferences = {
       showExamples: true,
       showPhonetic: true,
       autoPlayAudio: false,
-      exerciseTypes: ["self-rating", "meaning-choice"],
+      exerciseTypes: ["self-rating"],
     },
     review: {
       meaningPreference: "zh",
       showExamples: true,
       showPhonetic: true,
       autoPlayAudio: false,
-      exerciseTypes: ["self-rating", "meaning-choice"],
+      exerciseTypes: ["self-rating"],
     },
     dictation: {
       meaningPreference: "zh",
@@ -96,6 +102,7 @@ export const DEFAULT_WORDBOOK_STUDY_PREFERENCES: WordbookStudyPreferences = {
       underlineMistakes: true,
       showMeaning: false,
       showCharacterMask: true,
+      requiredStreak: 2,
     },
   },
 };
@@ -308,6 +315,8 @@ export function compactLearningEvents(
   events: LearningEvent[],
   cutoff: number,
   scheduleForWordbook: (wordbookId: string) => ReviewSchedule = () => DEFAULT_REVIEW_SCHEDULE,
+  /** Additive scheduler snapshot (FSRS) stored beside the legacy ladder fields. */
+  extraRetainedState?: (bucket: LearningEvent[]) => Pick<RetainedReviewState, "fsrs">,
 ): LearningEvent[] {
   const expired = events.filter((event) => Date.parse(event.occurredAt) < cutoff);
   if (!expired.length) return events;
@@ -332,6 +341,7 @@ export function compactLearningEvents(
         relearning: state.relearning,
         ...(state.levelReachedAt !== undefined ? { levelReachedAt: state.levelReachedAt } : {}),
         ...(state.nextReviewAt !== undefined ? { nextReviewAt: state.nextReviewAt } : {}),
+        ...(extraRetainedState ? extraRetainedState(bucket) : {}),
       },
     });
   }
@@ -379,6 +389,7 @@ function studiedWordOf(word: WordbookWord, state: WordLadderState): StudiedWord 
     ...(state.levelReachedAt !== undefined ? { levelReachedAt: state.levelReachedAt } : {}),
     ...(state.lastStudiedAt !== undefined ? { lastStudiedAt: state.lastStudiedAt } : {}),
     ...(state.nextReviewAt !== undefined ? { nextReviewAt: state.nextReviewAt } : {}),
+    ...((state as WordLadderState & { suspended?: boolean }).suspended ? { suspended: true } : {}),
   };
 }
 export { studiedWordOf as studiedWord };

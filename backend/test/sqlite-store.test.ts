@@ -99,8 +99,8 @@ test("SQLite durably reloads synchronized wordbook and global study settings", a
   const preferences: WordbookStudyPreferences = {
     plan: { newWords: 24, dictation: 16, backlogReviews: 50 },
     modes: {
-      new: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["self-rating", "meaning-choice"] },
-      review: { meaningPreference: "en", showExamples: true, showPhonetic: false, autoPlayAudio: true, exerciseTypes: ["self-rating", "meaning-choice"] },
+      new: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["self-rating", "meaning-choice"], exerciseTypesCustomized: true },
+      review: { meaningPreference: "en", showExamples: true, showPhonetic: false, autoPlayAudio: true, exerciseTypes: ["self-rating", "meaning-choice"], exerciseTypesCustomized: true },
       dictation: {
         meaningPreference: "zh",
         showExamples: false,
@@ -443,7 +443,7 @@ test("SQLite online backups are complete and pass integrity checks", async (t) =
   assert.deepEqual(inspection.pragma("foreign_key_check"), []);
   assert.equal((inspection.prepare("SELECT COUNT(*) AS count FROM study_events").get() as { count: number }).count, 1);
   assert.equal((inspection.prepare("SELECT COUNT(*) AS count FROM study_states").get() as { count: number }).count, 1);
-  assert.equal((inspection.prepare("SELECT COUNT(*) AS count FROM study_round_tasks").get() as { count: number }).count, 2);
+  assert.equal((inspection.prepare("SELECT COUNT(*) AS count FROM study_round_tasks").get() as { count: number }).count, 1);
   inspection.close();
 });
 

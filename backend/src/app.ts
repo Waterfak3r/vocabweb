@@ -1967,6 +1967,19 @@ export function createApp(options: CreateAppOptions = {}) {
       else response.status(200).json(result.round);
     } catch (error) { next(error); }
   });
+  app.post("/api/study/rounds/:id/undo", async (request, response, next) => {
+    const clientId = readClientId(request, response);
+    const id = parseWordId(request.params.id);
+    const revision = parseStudyRoundRevision(request.body);
+    if (!clientId) return;
+    if (!id || revision === null) { response.status(400).json(apiError("INVALID_STUDY_ROUND", "Study round revision is invalid")); return; }
+    try {
+      const result = await studyStore.undoStudyRound(clientId, id, revision);
+      if (result.kind === "not-found") response.status(404).json(apiError("STUDY_ROUND_NOT_FOUND", "Study round was not found or has expired"));
+      else if (result.kind === "conflict") response.status(409).json({ ...apiError("STUDY_ROUND_CONFLICT", "Nothing to undo, or the study round changed on another device"), round: result.round });
+      else response.status(200).json(result.round);
+    } catch (error) { next(error); }
+  });
   app.post("/api/study/events", async (request, response, next) => {
     const clientId = readClientId(request, response); const input = parseLearningEvent(request.body);
     if (!clientId) return;

@@ -2,28 +2,35 @@ import { mkdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { createAccountAvatar, decodeAccountAvatar } from "../account-avatar.js";
-import { BaseStore, completedReviewLanes, type StudyResourceLimits, type StudyRoundSelectionContext } from "./store.js";
+import { BaseStore, completedReviewLanes, effectiveStudyPreferences, type StudyResourceLimits, type StudyRoundSelectionContext } from "./store.js";
 import {
   clone,
-  day,
-  DEFAULT_WORDBOOK_STUDY_PREFERENCES,
   EMPTY,
-  ladderEventLevels,
-  ladderOf,
   migrate,
   queueItem,
-  replayLadder,
-  reviewDue,
-  reviewLane,
   reviewScheduleOf,
-  shiftDay,
   shortActivityMeaning,
   type State,
-  type WordLadderState,
 } from "./ladder.js";
 import {
+  emptyStudyState,
+  learningDayKey,
+  learningDayOf,
+  learningDayStart,
+  progressFromLevels,
+  resolveTimeZone,
+  studyReplay,
+  studyReviewLane,
+  type FsrsContext,
+  type StudyReviewLane,
+  type WordStudyState,
+} from "./fsrs.js";
+import {
   createPrivateStateSchema,
+  ensureFsrsProjection,
   loadPrivateClients,
+  markFsrsProjectionCurrent,
+  readFsrsCutover,
   migrateImportDraftEntriesIfNeeded,
   migratePrivateStateIfNeeded,
   STUDY_STATE_GENERATION_KEY,
@@ -45,7 +52,6 @@ import type {
   StudyDashboard,
   StudyRound,
   StudyWordEntry,
-  WordbookProgress,
   WordbookWord,
   WordLevel,
 } from "./types.js";
@@ -68,31 +74,34 @@ type UserRow = {
 };
 type AvatarRow = { mime_type: AccountAvatar["mimeType"]; data: Buffer; version: string; updated_at: string };
 type JsonRow = { data_json: string };
-type StudyStateRow = {
-  wordbook_word_id: string;
-  level: WordLadderState["level"];
-  level_reached_at: string | null;
-  last_studied_at: string | null;
-  recognition_streak: WordLadderState["recognitionStreak"];
-  review_interval_days: number;
-  next_review_at: string | null;
-  ease_factor: number;
-  relearning: 0 | 1;
-};
 type SessionUserRow = UserRow & { expires_at: string };
-type WordPageRow = {
+/** FSRS projection columns read by every study query. */
+const FSRS_COLUMNS = `
+  s.fsrs_level, s.fsrs_due, s.fsrs_interval_days, s.fsrs_stability, s.fsrs_difficulty,
+  s.fsrs_reps, s.fsrs_lapses, s.fsrs_suspended, s.fsrs_relearning, s.fsrs_last_review_at,
+  s.fsrs_first_learned_at, s.fsrs_level_reached_at
+`;
+type FsrsColumns = {
+  last_studied_at: string | null;
+  fsrs_level: WordLevel | null;
+  fsrs_due: string | null;
+  fsrs_interval_days: number | null;
+  fsrs_stability: number | null;
+  fsrs_difficulty: number | null;
+  fsrs_reps: number | null;
+  fsrs_lapses: number | null;
+  fsrs_suspended: number | null;
+  fsrs_relearning: number | null;
+  fsrs_last_review_at: string | null;
+  fsrs_first_learned_at: string | null;
+  fsrs_level_reached_at: string | null;
+};
+type FsrsRow = FsrsColumns & { id: string };
+type WordPageRow = FsrsColumns & {
   id: string;
   added_at: string;
   entry_json: string;
   override_json: string | null;
-  level: WordLadderState["level"] | null;
-  level_reached_at: string | null;
-  last_studied_at: string | null;
-  recognition_streak: WordLadderState["recognitionStreak"] | null;
-  review_interval_days: number | null;
-  next_review_at: string | null;
-  ease_factor: number | null;
-  relearning: 0 | 1 | null;
 };
 type ActiveRoundRow = {
   id: string;
@@ -102,8 +111,6 @@ type ActiveRoundRow = {
   remaining_words: number;
 };
 
-const EMPTY_LADDER_MAP = new Map<string, WordLadderState>();
-const DEFAULT_LADDER_STATE = ladderOf(EMPTY_LADDER_MAP, "");
 
 const LEGACY_IMPORT_KEY = "legacy_json_import_v1";
 class StaleStudyStateError extends Error {
@@ -133,20 +140,32 @@ function userFromRow(row: UserRow): AccountUser {
   };
 }
 
-function stateFromRow(row: StudyStateRow): WordLadderState {
+function fsrsStateFromRow(row: FsrsColumns, timeZone: string): WordStudyState {
+  const day = (value: string | null) => value ? learningDayOf(Date.parse(value), timeZone) : undefined;
+  const lastReviewDay = day(row.fsrs_last_review_at);
+  const firstLearnedDay = day(row.fsrs_first_learned_at);
+  const dueDay = day(row.fsrs_due);
   return {
-    level: row.level,
-    ...(row.level_reached_at ? { levelReachedAt: row.level_reached_at } : {}),
+    level: row.fsrs_level ?? 0,
+    recognitionStreak: 0,
+    reviewIntervalDays: row.fsrs_interval_days ?? 0,
+    easeFactor: 2.3,
+    relearning: row.fsrs_relearning === 1,
+    reps: row.fsrs_reps ?? 0,
+    lapses: row.fsrs_lapses ?? 0,
+    suspended: row.fsrs_suspended === 1,
+    ...(row.fsrs_stability !== null ? { stability: row.fsrs_stability } : {}),
+    ...(row.fsrs_difficulty !== null ? { difficulty: row.fsrs_difficulty } : {}),
+    ...(lastReviewDay !== undefined ? { lastReviewDay } : {}),
+    ...(firstLearnedDay !== undefined ? { firstLearnedDay } : {}),
+    ...(dueDay !== undefined ? { dueDay } : {}),
+    ...(row.fsrs_level_reached_at ? { levelReachedAt: row.fsrs_level_reached_at } : {}),
     ...(row.last_studied_at ? { lastStudiedAt: row.last_studied_at } : {}),
-    recognitionStreak: row.recognition_streak,
-    reviewIntervalDays: row.review_interval_days,
-    ...(row.next_review_at ? { nextReviewAt: row.next_review_at } : {}),
-    easeFactor: row.ease_factor,
-    relearning: row.relearning === 1,
+    ...(row.fsrs_due && row.fsrs_suspended !== 1 ? { nextReviewAt: row.fsrs_due } : {}),
   };
 }
 
-function stateDueTimestamp(state: WordLadderState): number {
+function stateDueTimestamp(state: WordStudyState): number {
   const value = state.nextReviewAt ?? state.lastStudiedAt;
   const parsed = value ? Date.parse(value) : 0;
   return Number.isFinite(parsed) ? parsed : 0;
@@ -184,6 +203,8 @@ export class SqliteStudyStore extends BaseStore {
       await this.importLegacyJsonIfNeeded(db);
       migratePrivateStateIfNeeded(db);
       migrateImportDraftEntriesIfNeeded(db);
+      // Runs before the first compatibility-view load, so no cached state can be stale here.
+      ensureFsrsProjection(db, this.now());
       this.initialized = true;
     }
     return db;
@@ -206,6 +227,39 @@ export class SqliteStudyStore extends BaseStore {
     const destination = resolve(destinationFile);
     await mkdir(dirname(destination), { recursive: true });
     await db.backup(destination);
+  }
+
+  /**
+   * Logging in from a fresh browser merges an anonymous client that usually holds nothing. Decide
+   * that with a few indexed SQL probes instead of deep-cloning the whole compatibility view.
+   */
+  override async mergeClients(fromClientId: string, intoClientId: string): Promise<void> {
+    if (fromClientId === intoClientId) return;
+    const nothingToMerge = await this.serialize(async () => {
+      const db = await this.ensureInitialized();
+      const exists = (sql: string, ...params: unknown[]) => Boolean(db.prepare(sql).get(...params));
+      const source = db.prepare("SELECT study_settings_json FROM clients WHERE client_id = ?").get(fromClientId) as
+        { study_settings_json: string | null } | undefined;
+      if (!source) return true;
+      if (
+        exists("SELECT 1 FROM wordbooks WHERE client_id = ? LIMIT 1", fromClientId)
+        || exists("SELECT 1 FROM study_events WHERE client_id = ? LIMIT 1", fromClientId)
+        || exists("SELECT 1 FROM import_drafts WHERE client_id = ? LIMIT 1", fromClientId)
+        || exists("SELECT 1 FROM client_favorites WHERE client_id = ? LIMIT 1", fromClientId)
+        || exists("SELECT 1 FROM study_rounds WHERE client_id = ? LIMIT 1", fromClientId)
+      ) return false;
+      // Same early exit as BaseStore: a source without any private data is left untouched.
+      if (!source.study_settings_json) return true;
+      // Settings-only source: the account keeps its own settings, so the merge would only move
+      // catalog ownership/adoption; skip when there is none of that either.
+      const target = db.prepare("SELECT study_settings_json FROM clients WHERE client_id = ?").get(intoClientId) as
+        { study_settings_json: string | null } | undefined;
+      return Boolean(target?.study_settings_json)
+        && !exists("SELECT 1 FROM catalog WHERE owner_client_id = ? LIMIT 1", fromClientId)
+        && !exists("SELECT 1 FROM catalog WHERE instr(data_json, ?) > 0 LIMIT 1", JSON.stringify(fromClientId));
+    });
+    if (nothingToMerge) return;
+    await super.mergeClients(fromClientId, intoClientId);
   }
 
   override async getUserByUsername(username: string): Promise<AccountUser | null> {
@@ -324,6 +378,24 @@ export class SqliteStudyStore extends BaseStore {
     });
   }
 
+  /** Zone, legacy cutover, and legacy ladder used to interpret one client's FSRS projection. */
+  private sqliteFsrsContext(db: Database.Database, clientId: string, book?: Pick<MyWordbook, "reviewSchedule">): FsrsContext {
+    const row = db.prepare("SELECT study_settings_json FROM clients WHERE client_id = ?").get(clientId) as { study_settings_json: string | null } | undefined;
+    let timeZone: unknown;
+    try {
+      timeZone = row?.study_settings_json ? (JSON.parse(row.study_settings_json) as { timeZone?: unknown }).timeZone : undefined;
+    } catch {
+      timeZone = undefined;
+    }
+    const cutover = readFsrsCutover(db);
+    const cutoverAt = cutover ? Date.parse(cutover) : Number.NaN;
+    return {
+      timeZone: resolveTimeZone(timeZone),
+      ...(Number.isFinite(cutoverAt) ? { cutoverAt } : {}),
+      legacySchedule: reviewScheduleOf(book ?? {}),
+    };
+  }
+
   private readBookLevelCounts(db: Database.Database, clientId: string, wordbookId: string): {
     levelCounts: LevelCounts;
     totalWordCount: number;
@@ -336,15 +408,15 @@ export class SqliteStudyStore extends BaseStore {
     const levelCounts: LevelCounts = { l0: totalWordCount, l1: 0, l2: 0, l3: 0, l4: 0 };
     if (totalWordCount > 0) {
       const studiedRows = db.prepare(`
-        SELECT s.level, COUNT(*) AS count
+        SELECT s.fsrs_level AS level, COUNT(*) AS count
         FROM study_states s
         JOIN wordbook_words w
           ON w.client_id = s.client_id
           AND w.wordbook_id = s.wordbook_id
           AND w.id = s.wordbook_word_id
           AND w.deleted_at IS NULL
-        WHERE s.client_id = ? AND s.wordbook_id = ? AND s.level > 0
-        GROUP BY s.level
+        WHERE s.client_id = ? AND s.wordbook_id = ? AND s.fsrs_level > 0
+        GROUP BY s.fsrs_level
       `).all(clientId, wordbookId) as Array<{ level: WordLevel; count: number }>;
       let studied = 0;
       for (const row of studiedRows) {
@@ -369,33 +441,19 @@ export class SqliteStudyStore extends BaseStore {
       if (!exists) return null;
 
       const { levelCounts, totalWordCount } = this.readBookLevelCounts(db, clientId, id);
+      const timeZone = this.sqliteFsrsContext(db, clientId).timeZone;
 
       const toWordAndState = (row: WordPageRow) => {
         const entry = JSON.parse(row.override_json ?? row.entry_json) as StudyWordEntry;
         const word: WordbookWord = { ...entry, id: row.id, addedAt: row.added_at };
-        const state: WordLadderState = row.level === null
-          ? DEFAULT_LADDER_STATE
-          : stateFromRow({
-            wordbook_word_id: row.id,
-            level: row.level,
-            level_reached_at: row.level_reached_at,
-            last_studied_at: row.last_studied_at,
-            recognition_streak: row.recognition_streak ?? 0,
-            review_interval_days: row.review_interval_days ?? 0,
-            next_review_at: row.next_review_at,
-            ease_factor: row.ease_factor ?? DEFAULT_LADDER_STATE.easeFactor,
-            relearning: row.relearning ?? 0,
-          });
+        const state: WordStudyState = row.fsrs_level === null ? emptyStudyState() : fsrsStateFromRow(row, timeZone);
         return { word, state };
       };
 
       const normalized = query.q?.toLowerCase();
-      const levelFilterSql = query.level !== undefined ? " AND COALESCE(s.level, 0) = ?" : "";
+      const levelFilterSql = query.level !== undefined ? " AND COALESCE(s.fsrs_level, 0) = ?" : "";
       const baseFrom = `
-        SELECT w.id, w.added_at, e.data_json AS entry_json, w.override_json,
-               s.level, s.level_reached_at, s.last_studied_at,
-               s.recognition_streak, s.review_interval_days, s.next_review_at,
-               s.ease_factor, s.relearning
+        SELECT w.id, w.added_at, e.data_json AS entry_json, w.override_json, s.last_studied_at, ${FSRS_COLUMNS}
         FROM wordbook_words w
         JOIN dictionary_entries e ON e.id = w.entry_id
         LEFT JOIN study_states s
@@ -480,27 +538,21 @@ export class SqliteStudyStore extends BaseStore {
       const bookMeta = JSON.parse(bookRow.data_json) as Omit<MyWordbook, "words">;
       const now = this.now();
       const nowIso = now.toISOString();
-      const today = day(now);
+      const context = this.sqliteFsrsContext(db, clientId, bookMeta);
+      const tz = context.timeZone;
+      const today = learningDayOf(now.getTime(), tz);
+      const dayStartIso = (dayIndex: number) => new Date(learningDayStart(dayIndex, tz)).toISOString();
+      const todayStartIso = dayStartIso(today);
+      const tomorrowStartIso = dayStartIso(today + 1);
+      const weekStartIso = dayStartIso(today - 6);
       const schedule = reviewScheduleOf(bookMeta);
-      const preferences = clone(bookMeta.studyPreferences ?? DEFAULT_WORDBOOK_STUDY_PREFERENCES);
+      const preferences = effectiveStudyPreferences(bookMeta.studyPreferences);
 
       const { levelCounts: levels, totalWordCount: wordCount } = this.readBookLevelCounts(db, clientId, id);
-      const percent = wordCount
-        ? Math.round(((levels.l1 * 0.25 + levels.l2 * 0.5 + levels.l3 * 0.75 + levels.l4) / wordCount) * 100)
-        : 0;
-      const bookProgress: WordbookProgress = {
-        mastered: levels.l3 + levels.l4,
-        learning: levels.l1,
-        review: levels.l2,
-        unstudied: levels.l0,
-        percent,
-        levels,
-      };
+      const bookProgress = progressFromLevels(levels, wordCount);
 
       const dueRows = db.prepare(`
-        SELECT s.wordbook_word_id, s.level, s.level_reached_at, s.last_studied_at,
-               s.recognition_streak, s.review_interval_days, s.next_review_at,
-               s.ease_factor, s.relearning
+        SELECT s.wordbook_word_id AS id, s.last_studied_at, ${FSRS_COLUMNS}
         FROM study_states s
         JOIN wordbook_words w
           ON w.client_id = s.client_id
@@ -509,16 +561,17 @@ export class SqliteStudyStore extends BaseStore {
           AND w.deleted_at IS NULL
         WHERE s.client_id = ?
           AND s.wordbook_id = ?
-          AND s.level > 0
-          AND (s.next_review_at <= ? OR s.next_review_at IS NULL)
-      `).all(clientId, id, nowIso) as StudyStateRow[];
+          AND COALESCE(s.fsrs_suspended, 0) = 0
+          AND s.fsrs_level > 0
+          AND s.fsrs_due <= ?
+      `).all(clientId, id, nowIso) as FsrsRow[];
       const reviewBreakdown = { protected: 0, regular: 0, backlog: 0, scheduled: 0 };
       let finalCheckDue = 0;
       for (const row of dueRows) {
-        const state = stateFromRow(row);
-        const lane = reviewLane(state, now, schedule);
+        const state = fsrsStateFromRow(row, tz);
+        const lane = studyReviewLane(state, now);
         if (lane) reviewBreakdown[lane] += 1;
-        if (state.level === 3 && reviewDue(state, now, schedule)) finalCheckDue += 1;
+        if (state.level === 3 && lane) finalCheckDue += 1;
       }
 
       const activeRounds = (db.prepare(`
@@ -543,62 +596,72 @@ export class SqliteStudyStore extends BaseStore {
         updatedAt: row.updated_at,
       }));
 
-      // Aggregate distinct studied words per local calendar day directly in SQLite.
-      const streakCutoffIso = shiftDay(now, -367).toISOString();
-      const dayCountRows = db.prepare(`
-        SELECT date(occurred_at, 'localtime') AS local_day, COUNT(DISTINCT wordbook_word_id) AS count
+      // Learning days are computed in JS from the learner's zone, never from SQLite's or the
+      // container's local time. Quarter-hour buckets are exact: every real zone offset is a
+      // multiple of 15 minutes, so a bucket never straddles a 04:00 boundary.
+      const streakCutoffIso = dayStartIso(today - 366);
+      const activeDays = new Set<number>();
+      for (const row of db.prepare(`
+        SELECT DISTINCT CAST(strftime('%s', occurred_at) AS INTEGER) / 900 AS bucket
         FROM study_events
         WHERE client_id = ? AND wordbook_id = ? AND kind <> 'mark' AND occurred_at >= ?
-        GROUP BY local_day
-      `).all(clientId, id, streakCutoffIso) as Array<{ local_day: string; count: number }>;
-      const countByDay = new Map(dayCountRows.map((row) => [row.local_day, row.count]));
+      `).all(clientId, id, streakCutoffIso) as Array<{ bucket: number | null }>) {
+        if (row.bucket !== null) activeDays.add(learningDayOf(row.bucket * 900_000, tz));
+      }
+
+      type WeekEventRow = { wordbook_word_id: string; kind: LearningEvent["kind"]; occurred_at: string; verdict: string | null; correct: number | null };
+      const weekRows = db.prepare(`
+        SELECT wordbook_word_id, kind, occurred_at,
+               json_extract(data_json, '$.verdict') AS verdict,
+               json_extract(data_json, '$.correct') AS correct
+        FROM study_events
+        WHERE client_id = ? AND wordbook_id = ? AND kind <> 'mark'
+          AND occurred_at >= ? AND occurred_at < ?
+        ORDER BY sequence
+      `).all(clientId, id, weekStartIso, tomorrowStartIso) as WeekEventRow[];
+      const perDay = new Map<number, Set<string>>();
+      const weekReviewIds = new Set<string>();
+      const weekDictationIds = new Set<string>();
+      const todayDictationIds = new Set<string>();
+      const todayFlashcardKnowWordIds = new Set<string>();
+      for (const row of weekRows) {
+        const eventDay = learningDayOf(Date.parse(row.occurred_at), tz);
+        const words = perDay.get(eventDay) ?? new Set<string>();
+        words.add(row.wordbook_word_id);
+        perDay.set(eventDay, words);
+        if (row.kind === "flashcard") {
+          weekReviewIds.add(row.wordbook_word_id);
+          if (eventDay === today && row.verdict === "know") todayFlashcardKnowWordIds.add(row.wordbook_word_id);
+        } else if (row.kind === "dictation" && row.correct) {
+          weekDictationIds.add(row.wordbook_word_id);
+          if (eventDay === today) todayDictationIds.add(row.wordbook_word_id);
+        }
+      }
       const calendar = Array.from({ length: 7 }, (_, index) => {
-        const date = day(shiftDay(now, index - 6));
-        const amount = countByDay.get(date) ?? 0;
-        return { date, count: amount, active: amount > 0 };
+        const dayIndex = today - 6 + index;
+        const amount = perDay.get(dayIndex)?.size ?? 0;
+        return { date: learningDayKey(dayIndex), count: amount, active: amount > 0 };
       });
       let streak = 0;
       for (let offset = 0; offset < 365; offset += 1) {
-        if (!(countByDay.get(day(shiftDay(now, -offset))) ?? 0)) break;
+        if (!activeDays.has(today - offset)) break;
         streak += 1;
       }
 
-      const weekStartLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 0, 0, 0, 0);
-      const todayStartLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-      const tomorrowStartLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
-      const weekStartIso = weekStartLocal.toISOString();
-      const todayStartIso = todayStartLocal.toISOString();
-      const tomorrowStartIso = tomorrowStartLocal.toISOString();
-
-      type WeekEventLiteRow = {
-        id: string;
-        wordbook_word_id: string;
-        kind: LearningEvent["kind"];
-        occurred_at: string;
-        verdict: string | null;
-        correct: number | null;
-        has_prior: 0 | 1;
-      };
-      const weekRows = db.prepare(`
-        SELECT e.id, e.wordbook_word_id, e.kind, e.occurred_at,
-               json_extract(e.data_json, '$.verdict') AS verdict,
-               json_extract(e.data_json, '$.correct') AS correct,
-               CASE
-                 WHEN e.kind = 'new' AND COALESCE(json_extract(e.data_json, '$.verdict'), 'know') = 'know'
-                 THEN EXISTS (
-                   SELECT 1 FROM study_events p
-                   WHERE p.client_id = e.client_id
-                     AND p.wordbook_id = e.wordbook_id
-                     AND p.wordbook_word_id = e.wordbook_word_id
-                     AND (p.occurred_at < e.occurred_at OR (p.occurred_at = e.occurred_at AND p.sequence < e.sequence))
-                 )
-                 ELSE 0
-               END AS has_prior
-        FROM study_events e
-        WHERE e.client_id = ? AND e.wordbook_id = ? AND e.kind <> 'mark'
-          AND e.occurred_at >= ? AND e.occurred_at < ?
-        ORDER BY e.sequence
-      `).all(clientId, id, weekStartIso, tomorrowStartIso) as WeekEventLiteRow[];
+      // New words count on the learning day they first entered memory.
+      const firstLearnedRows = db.prepare(`
+        SELECT s.wordbook_word_id AS id, s.fsrs_first_learned_at AS at
+        FROM study_states s
+        JOIN wordbook_words w
+          ON w.client_id = s.client_id
+          AND w.wordbook_id = s.wordbook_id
+          AND w.id = s.wordbook_word_id
+          AND w.deleted_at IS NULL
+        WHERE s.client_id = ? AND s.wordbook_id = ?
+          AND s.fsrs_first_learned_at >= ? AND s.fsrs_first_learned_at < ?
+      `).all(clientId, id, weekStartIso, tomorrowStartIso) as Array<{ id: string; at: string }>;
+      const weekNewIds = new Set(firstLearnedRows.map((row) => row.id));
+      const completedNew = firstLearnedRows.filter((row) => row.at >= todayStartIso).length;
 
       const recentEvents = (db.prepare(`
         SELECT data_json
@@ -609,121 +672,34 @@ export class SqliteStudyStore extends BaseStore {
         LIMIT 5
       `).all(clientId, id) as JsonRow[]).map((row) => JSON.parse(row.data_json) as LearningEvent);
 
-      const todayNewIds = new Set<string>();
-      const weekNewIds = new Set<string>();
-      const weekReviewIds = new Set<string>();
-      const weekDictationIds = new Set<string>();
-      const todayDictationIds = new Set<string>();
-      const replayWordIds = new Set<string>(recentEvents.map((event) => event.wordId));
-      const todayFlashcardKnowWordIds = new Set<string>();
-
-      for (const row of weekRows) {
-        const isToday = row.occurred_at >= todayStartIso && row.occurred_at < tomorrowStartIso;
-        if (row.kind === "new" && row.verdict !== "unknown" && row.verdict !== "vague") {
-          if (row.has_prior === 0) {
-            // First event ever for this word with verdict "know" (or legacy omitted) always lands at L1.
-            weekNewIds.add(row.wordbook_word_id);
-            if (isToday) todayNewIds.add(row.wordbook_word_id);
-          } else {
-            replayWordIds.add(row.wordbook_word_id);
-          }
-        } else if (row.kind === "flashcard") {
-          weekReviewIds.add(row.wordbook_word_id);
-          if (isToday && row.verdict === "know") todayFlashcardKnowWordIds.add(row.wordbook_word_id);
-        } else if (row.kind === "dictation" && row.correct) {
-          weekDictationIds.add(row.wordbook_word_id);
-          if (isToday) todayDictationIds.add(row.wordbook_word_id);
-        }
-      }
-
-      // Only words with history before today (or a manual mark) can start today in a due review lane
-      // when learningDays >= 1 and lapseDays >= 1.
-      const flashcardReplayWordIds = new Set<string>();
-      if (todayFlashcardKnowWordIds.size > 0) {
-        if (schedule.learningDays >= 1 && schedule.lapseDays >= 1) {
-          const priorFlashWords = db.prepare(`
-            SELECT DISTINCT wordbook_word_id
-            FROM study_events
-            WHERE client_id = ? AND wordbook_id = ?
-              AND (occurred_at < ? OR kind = 'mark')
-          `).all(clientId, id, todayStartIso) as Array<{ wordbook_word_id: string }>;
-          for (const row of priorFlashWords) {
-            if (todayFlashcardKnowWordIds.has(row.wordbook_word_id)) {
-              flashcardReplayWordIds.add(row.wordbook_word_id);
-              replayWordIds.add(row.wordbook_word_id);
-            }
-          }
-        } else {
-          for (const wordId of todayFlashcardKnowWordIds) {
-            flashcardReplayWordIds.add(wordId);
-            replayWordIds.add(wordId);
-          }
-        }
-      }
-
-      const eventsByWord = new Map<string, LearningEvent[]>();
+      // Replay only the words whose history the summary needs: today's reviewed words (to know
+      // which lane they started the day in) and the five most recent activity rows.
+      const replayWordIds = new Set<string>([...todayFlashcardKnowWordIds, ...recentEvents.map((event) => event.wordId)]);
+      const replayEvents: LearningEvent[] = [];
       if (replayWordIds.size > 0) {
-        const allRows = replayWordIds.size > 64
-          ? (db.prepare(`
-              SELECT wordbook_word_id, data_json
-              FROM study_events
+        const rows = replayWordIds.size > 64
+          ? db.prepare(`
+              SELECT wordbook_word_id, data_json FROM study_events
               WHERE client_id = ? AND wordbook_id = ?
-              ORDER BY sequence
-            `).all(clientId, id) as Array<{ wordbook_word_id: string; data_json: string }>)
+              ORDER BY occurred_at, sequence
+            `).all(clientId, id) as Array<{ wordbook_word_id: string; data_json: string }>
           : (() => {
             const ids = [...replayWordIds];
-            const placeholders = ids.map(() => "?").join(", ");
             return db.prepare(`
-              SELECT wordbook_word_id, data_json
-              FROM study_events
-              WHERE client_id = ? AND wordbook_id = ? AND wordbook_word_id IN (${placeholders})
-              ORDER BY sequence
+              SELECT wordbook_word_id, data_json FROM study_events
+              WHERE client_id = ? AND wordbook_id = ? AND wordbook_word_id IN (${ids.map(() => "?").join(", ")})
+              ORDER BY occurred_at, sequence
             `).all(clientId, id, ...ids) as Array<{ wordbook_word_id: string; data_json: string }>;
           })();
-        for (const row of allRows) {
-          if (!replayWordIds.has(row.wordbook_word_id)) continue;
-          let list = eventsByWord.get(row.wordbook_word_id);
-          if (!list) {
-            list = [];
-            eventsByWord.set(row.wordbook_word_id, list);
-          }
-          list.push(JSON.parse(row.data_json) as LearningEvent);
-        }
+        for (const row of rows) if (replayWordIds.has(row.wordbook_word_id)) replayEvents.push(JSON.parse(row.data_json) as LearningEvent);
       }
+      const afterById = studyReplay(replayEvents, context).eventLevels;
+      const completedLanes = completedReviewLanes(
+        replayEvents.filter((event) => todayFlashcardKnowWordIds.has(event.wordId)),
+        context,
+        today,
+      );
 
-      // Single pass per word computes event levelAfter AND today's completed review lanes.
-      const afterById = new Map<string, WordLevel>();
-      const completedLanes = {
-        protected: new Set<string>(),
-        regular: new Set<string>(),
-        backlog: new Set<string>(),
-      };
-
-      for (const [wordId, wordEvents] of eventsByWord) {
-        const ordered = wordEvents.length > 1
-          ? [...wordEvents].sort((left, right) => Date.parse(left.occurredAt) - Date.parse(right.occurredAt))
-          : wordEvents;
-        if (flashcardReplayWordIds.has(wordId)) {
-          const firstTodayFlashIdx = ordered.findIndex(
-            (event) => event.kind === "flashcard" && event.occurredAt >= todayStartIso && event.occurredAt < tomorrowStartIso,
-          );
-          if (firstTodayFlashIdx >= 0) {
-            const beforeFirst = ordered.slice(0, firstTodayFlashIdx);
-            const firstEvent = ordered[firstTodayFlashIdx]!;
-            const startingLane = reviewLane(replayLadder(beforeFirst, undefined, schedule), new Date(firstEvent.occurredAt), schedule);
-            if (startingLane) completedLanes[startingLane].add(wordId);
-          }
-        }
-        replayLadder(ordered, (event, level) => {
-          afterById.set(event.id, level);
-          if (event.kind === "new" && level === 1 && event.occurredAt >= weekStartIso && event.occurredAt < tomorrowStartIso) {
-            weekNewIds.add(wordId);
-            if (event.occurredAt >= todayStartIso) todayNewIds.add(wordId);
-          }
-        }, schedule);
-      }
-
-      const completedNew = todayNewIds.size;
       const completedReview = new Set([
         ...completedLanes.protected,
         ...completedLanes.regular,
@@ -737,7 +713,7 @@ export class SqliteStudyStore extends BaseStore {
         + Math.min(reviewBreakdown.backlog, remainingBacklog);
 
       const newAvailable = levels.l0;
-      const dictationAvailable = levels.l2 + levels.l3 + levels.l4;
+      const dictationAvailable = levels.l1 + levels.l2 + levels.l3 + levels.l4;
       const weekTotalIds = new Set([...weekNewIds, ...weekReviewIds, ...weekDictationIds]);
 
       const { deletedAt: _deletedAt, ...cardRest } = bookMeta;
@@ -748,6 +724,7 @@ export class SqliteStudyStore extends BaseStore {
         wordCount,
         progress: bookProgress,
         reviewDueCount: reviewDueTotal,
+        ...(bookMeta.studyPreferences ? { studyPreferences: preferences } : {}),
       };
 
       const recentMeaningByWordId = new Map<string, { pos?: string; definition?: string }>();
@@ -902,20 +879,24 @@ export class SqliteStudyStore extends BaseStore {
     return error instanceof StaleStudyStateError;
   }
 
-  /** Select only stable wordbook-word ids; entry content stays out of queue construction. */
+  /** Select only stable wordbook-word ids from the indexed FSRS projection. */
   protected override async selectStudyRoundWordIds(context: StudyRoundSelectionContext): Promise<string[] | null> {
     const db = await this.open();
+    const tz = context.fsrs.timeZone;
+    const today = learningDayOf(context.now.getTime(), tz);
     if (context.mode === "new") {
-      const afterById = ladderEventLevels(context.events, context.schedule);
-      const today = day(context.now);
-      const completedToday = new Set(
-        context.events
-          .filter((event) => event.kind === "new" && day(new Date(event.occurredAt)) === today && afterById.get(event.id) === 1)
-          .map((event) => event.wordId),
-      ).size;
+      const completedToday = (db.prepare(`
+        SELECT COUNT(*) AS count FROM study_states
+        WHERE client_id = ? AND wordbook_id = ? AND fsrs_first_learned_at >= ? AND fsrs_first_learned_at < ?
+      `).get(
+        context.clientId,
+        context.wordbookId,
+        new Date(learningDayStart(today, tz)).toISOString(),
+        new Date(learningDayStart(today + 1, tz)).toISOString(),
+      ) as { count: number }).count;
       const limit = context.scope === "ahead"
-        ? Math.min(200, Math.max(1, context.preferences.plan.newWords))
-        : Math.max(0, context.preferences.plan.newWords - completedToday);
+        ? Math.min(context.groupSize, Math.max(1, context.preferences.plan.newWords))
+        : Math.min(context.groupSize, Math.max(0, context.preferences.plan.newWords - completedToday));
       if (limit === 0) return [];
       return (db.prepare(`
         SELECT w.id
@@ -927,17 +908,12 @@ export class SqliteStudyStore extends BaseStore {
         WHERE w.client_id = ?
           AND w.wordbook_id = ?
           AND w.deleted_at IS NULL
-          AND COALESCE(s.level, 0) = 0
+          AND COALESCE(s.fsrs_level, 0) = 0
         ORDER BY w.position
         LIMIT ?
       `).all(context.clientId, context.clientId, context.wordbookId, limit) as Array<{ id: string }>).map((row) => row.id);
     }
 
-    const columns = `
-      s.wordbook_word_id, s.level, s.level_reached_at, s.last_studied_at,
-      s.recognition_streak, s.review_interval_days, s.next_review_at,
-      s.ease_factor, s.relearning
-    `;
     const base = `
       FROM study_states s
       JOIN wordbook_words w
@@ -947,47 +923,33 @@ export class SqliteStudyStore extends BaseStore {
         AND w.deleted_at IS NULL
       WHERE s.client_id = ?
         AND s.wordbook_id = ?
-        AND s.level > 0
+        AND s.fsrs_level > 0
+        AND COALESCE(s.fsrs_suspended, 0) = 0
     `;
+    const columns = `s.wordbook_word_id AS id, s.last_studied_at, ${FSRS_COLUMNS}`;
     if (context.scope === "ahead") {
-      const future = db.prepare(`
-        SELECT ${columns} ${base}
-          AND s.next_review_at > ?
-        ORDER BY s.next_review_at, w.position
-        LIMIT 200
-      `).all(context.clientId, context.wordbookId, context.now.toISOString()) as StudyStateRow[];
-      const fallback = db.prepare(`
-        SELECT ${columns} ${base}
-          AND s.next_review_at IS NULL
-        ORDER BY s.last_studied_at, w.position
-      `).all(context.clientId, context.wordbookId) as StudyStateRow[];
-      return [...future, ...fallback]
-        .map((row) => ({ id: row.wordbook_word_id, state: stateFromRow(row) }))
-        .filter((item) => !reviewDue(item.state, context.now, context.schedule))
-        .sort((left, right) => stateDueTimestamp(left.state) - stateDueTimestamp(right.state))
-        .slice(0, 200)
-        .map((item) => item.id);
+      return (db.prepare(`
+        SELECT s.wordbook_word_id AS id ${base}
+          AND s.fsrs_due > ?
+        ORDER BY s.fsrs_due, w.position
+        LIMIT ?
+      `).all(context.clientId, context.wordbookId, context.now.toISOString(), context.groupSize) as Array<{ id: string }>).map((row) => row.id);
     }
 
     const due = db.prepare(`
       SELECT ${columns} ${base}
-        AND s.next_review_at <= ?
-      ORDER BY s.next_review_at, w.position
-    `).all(context.clientId, context.wordbookId, context.now.toISOString()) as StudyStateRow[];
-    const fallback = db.prepare(`
-      SELECT ${columns} ${base}
-        AND s.next_review_at IS NULL
-      ORDER BY s.last_studied_at, w.position
-    `).all(context.clientId, context.wordbookId) as StudyStateRow[];
-    const lanes: Record<"protected" | "regular" | "backlog", Array<{ id: string; state: WordLadderState }>> = {
+        AND s.fsrs_due <= ?
+      ORDER BY s.fsrs_due, w.position
+    `).all(context.clientId, context.wordbookId, context.now.toISOString()) as FsrsRow[];
+    const lanes: Record<StudyReviewLane, Array<{ id: string; state: WordStudyState }>> = {
       protected: [],
       regular: [],
       backlog: [],
     };
-    for (const row of [...due, ...fallback]) {
-      const state = stateFromRow(row);
-      const lane = reviewLane(state, context.now, context.schedule);
-      if (lane) lanes[lane].push({ id: row.wordbook_word_id, state });
+    for (const row of due) {
+      const state = fsrsStateFromRow(row, tz);
+      const lane = studyReviewLane(state, context.now);
+      if (lane) lanes[lane].push({ id: row.id, state });
     }
     lanes.protected.sort((left, right) =>
       Number(right.state.relearning) - Number(left.state.relearning)
@@ -995,12 +957,13 @@ export class SqliteStudyStore extends BaseStore {
     lanes.regular.sort((left, right) => stateDueTimestamp(left.state) - stateDueTimestamp(right.state));
     lanes.backlog.sort((left, right) => stateDueTimestamp(left.state) - stateDueTimestamp(right.state));
     if (context.scope === "backlog") {
-      const batchSize = Math.min(200, Math.max(50, context.preferences.plan.backlogReviews));
-      return lanes.backlog.slice(0, batchSize).map((item) => item.id);
+      return lanes.backlog.slice(0, context.groupSize).map((item) => item.id);
     }
-    const completed = completedReviewLanes(context.events, context.schedule, day(context.now));
+    const completed = completedReviewLanes(context.events, context.fsrs, today);
     const remainingBacklog = Math.max(0, context.preferences.plan.backlogReviews - completed.backlog.size);
-    return [...lanes.protected, ...lanes.regular, ...lanes.backlog.slice(0, remainingBacklog)].map((item) => item.id);
+    return [...lanes.protected, ...lanes.regular, ...lanes.backlog.slice(0, remainingBacklog)]
+      .slice(0, context.groupSize)
+      .map((item) => item.id);
   }
 
   protected async load(): Promise<State> {
@@ -1023,7 +986,11 @@ export class SqliteStudyStore extends BaseStore {
       const contributions = (db.prepare("SELECT data_json FROM catalog_contributions").all() as JsonRow[])
         .map((row) => JSON.parse(row.data_json) as CatalogContribution);
 
-      return migrate({ version: 6, catalog, revisions, contributions, clients, users, userAvatars: {}, sessions: [] });
+      const fsrsCutoverAt = readFsrsCutover(db);
+      return migrate({
+        version: 6, catalog, revisions, contributions, clients, users, userAvatars: {}, sessions: [],
+        ...(fsrsCutoverAt ? { fsrsCutoverAt } : {}),
+      });
     });
     return readSnapshot();
   }
@@ -1162,7 +1129,10 @@ export class SqliteStudyStore extends BaseStore {
 
   private bumpStudyGeneration(db: Database.Database): number {
     db.prepare("UPDATE metadata SET value = CAST(value AS INTEGER) + 1 WHERE key = ?").run(STUDY_STATE_GENERATION_KEY);
-    return this.readStudyGeneration(db);
+    const generation = this.readStudyGeneration(db);
+    // This release keeps fsrs_* columns current in the same transaction; an older release would not.
+    markFsrsProjectionCurrent(db, generation);
+    return generation;
   }
 
   private async importLegacyJsonIfNeeded(db: Database.Database): Promise<void> {

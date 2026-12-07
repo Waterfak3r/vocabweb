@@ -10,6 +10,7 @@ import {
   type State,
   type WordLadderState,
 } from "./ladder.js";
+import { learningDayStart, replayFsrs, resolveTimeZone, type FsrsContext, type WordStudyState } from "./fsrs.js";
 import type {
   ImportDraft,
   ImportDraftEntry,
@@ -25,6 +26,10 @@ export const PRIVATE_STATE_MIGRATION_KEY = "normalized_private_state_v1";
 export const PRIVATE_SCHEMA_MIGRATION_KEY = "normalized_private_schema_v2";
 export const IMPORT_DRAFT_ENTRY_MIGRATION_KEY = "normalized_import_draft_entries_v1";
 export const STUDY_STATE_GENERATION_KEY = "study_state_generation";
+/** ISO instant of the first FSRS start; empty when the database had no learning history then. */
+export const FSRS_CUTOVER_KEY = "fsrs_cutover_at";
+/** Study generation the FSRS projection was last known to match. */
+export const FSRS_PROJECTION_GENERATION_KEY = "fsrs_projection_generation";
 
 type ClientRow = { client_id: string; data_json: string; study_settings_json: string | null };
 type FavoriteRow = { client_id: string; catalog_id: string };
@@ -54,6 +59,7 @@ type RoundRow = {
   updated_at: string;
   expires_at: string;
   completed_at: string | null;
+  undo_json?: string | null;
 };
 type RoundValueRow = { client_id: string; round_id: string; value: string };
 type RoundTaskRow = { client_id: string; round_id: string; id: string; wordbook_word_id: string; exercise: StudyRoundTask["exercise"] };
@@ -349,6 +355,7 @@ export function createPrivateStateSchema(db: Database.Database): void {
   `);
   ensureWordbookWordScopedPrimaryKey(db);
   ensureImportDraftEntryColumn(db);
+  ensureStudyStateFsrsColumns(db);
 }
 
 /** Upgrade databases created before import drafts referenced dictionary entries. */
@@ -584,6 +591,7 @@ export function loadPrivateClients(db: Database.Database): Record<string, Client
       updatedAt: row.updated_at,
       expiresAt: row.expires_at,
       ...(row.completed_at ? { completedAt: row.completed_at } : {}),
+      ...(row.undo_json ? { undo: parseJson<StudyRound["undo"]>(row.undo_json) } : {}),
     };
     (clients[row.client_id] ??= defaultClient()).studyRounds.push(round);
     rounds.set(ownedKey(row.client_id, row.id), round);
@@ -636,7 +644,11 @@ export function syncPrivateClients(db: Database.Database, before: State, after: 
       for (const item of syncEvents(db, clientId, oldClient?.events ?? [], client.events)) affectedStates.set(item.key, item.value);
     }
     collectScheduleChanges(oldClient?.wordbooks ?? [], client.wordbooks, client.events, affectedStates);
-    syncStudyStates(db, clientId, client, affectedStates.values());
+    if (oldClient && resolveTimeZone(oldClient.studySettings?.timeZone) !== resolveTimeZone(client.studySettings?.timeZone)) {
+      // Learning-day boundaries moved: every word's FSRS day arithmetic changes.
+      for (const event of client.events) affectedStates.set(eventKey(event), { wordbookId: event.wordbookId, wordId: event.wordId });
+    }
+    syncStudyStates(db, clientId, client, affectedStates.values(), after.fsrsCutoverAt);
 
     if (!oldClient || oldClient.drafts !== client.drafts) syncDrafts(db, clientId, oldClient?.drafts ?? [], client.drafts);
     if (!oldClient || oldClient.studyRounds !== client.studyRounds) syncRounds(db, clientId, oldClient?.studyRounds ?? [], client.studyRounds);
@@ -835,19 +847,39 @@ function collectScheduleChanges(
   }
 }
 
+function fsrsContextOf(client: ClientData, book: MyWordbook | undefined, cutoverAt: string | undefined): FsrsContext {
+  const cutover = cutoverAt ? Date.parse(cutoverAt) : Number.NaN;
+  return {
+    timeZone: resolveTimeZone(client.studySettings?.timeZone),
+    ...(Number.isFinite(cutover) ? { cutoverAt: cutover } : {}),
+    legacySchedule: reviewScheduleOf(book ?? {}),
+  };
+}
+
+/**
+ * Upsert the projection for affected words. Legacy columns keep their ladder meaning (an older
+ * release can be rolled back onto this database); `fsrs_*` columns are additive and nullable.
+ */
 function syncStudyStates(
   db: Database.Database,
   clientId: string,
   client: ClientData,
   affected: Iterable<{ wordbookId: string; wordId: string }>,
+  cutoverAt: string | undefined,
 ): void {
+  const items = [...affected];
+  if (!items.length) return;
   const upsert = db.prepare(`
     INSERT INTO study_states(
       client_id, wordbook_id, wordbook_word_id, level, level_reached_at, last_studied_at,
-      recognition_streak, review_interval_days, next_review_at, ease_factor, relearning, updated_at
+      recognition_streak, review_interval_days, next_review_at, ease_factor, relearning, updated_at,
+      fsrs_level, fsrs_due, fsrs_interval_days, fsrs_stability, fsrs_difficulty, fsrs_reps, fsrs_lapses,
+      fsrs_suspended, fsrs_relearning, fsrs_last_review_at, fsrs_first_learned_at, fsrs_level_reached_at
     ) VALUES (
       @clientId, @wordbookId, @wordId, @level, @levelReachedAt, @lastStudiedAt,
-      @recognitionStreak, @reviewIntervalDays, @nextReviewAt, @easeFactor, @relearning, @updatedAt
+      @recognitionStreak, @reviewIntervalDays, @nextReviewAt, @easeFactor, @relearning, @updatedAt,
+      @fsrsLevel, @fsrsDue, @fsrsIntervalDays, @fsrsStability, @fsrsDifficulty, @fsrsReps, @fsrsLapses,
+      @fsrsSuspended, @fsrsRelearning, @fsrsLastReviewAt, @fsrsFirstLearnedAt, @fsrsLevelReachedAt
     )
     ON CONFLICT(client_id, wordbook_id, wordbook_word_id) DO UPDATE SET
       level = excluded.level,
@@ -858,23 +890,149 @@ function syncStudyStates(
       next_review_at = excluded.next_review_at,
       ease_factor = excluded.ease_factor,
       relearning = excluded.relearning,
-      updated_at = excluded.updated_at
+      updated_at = excluded.updated_at,
+      fsrs_level = excluded.fsrs_level,
+      fsrs_due = excluded.fsrs_due,
+      fsrs_interval_days = excluded.fsrs_interval_days,
+      fsrs_stability = excluded.fsrs_stability,
+      fsrs_difficulty = excluded.fsrs_difficulty,
+      fsrs_reps = excluded.fsrs_reps,
+      fsrs_lapses = excluded.fsrs_lapses,
+      fsrs_suspended = excluded.fsrs_suspended,
+      fsrs_relearning = excluded.fsrs_relearning,
+      fsrs_last_review_at = excluded.fsrs_last_review_at,
+      fsrs_first_learned_at = excluded.fsrs_first_learned_at,
+      fsrs_level_reached_at = excluded.fsrs_level_reached_at
   `);
   const remove = db.prepare("DELETE FROM study_states WHERE client_id = ? AND wordbook_id = ? AND wordbook_word_id = ?");
-  for (const item of affected) {
-    const events = client.events
-      .filter((event) => event.wordbookId === item.wordbookId && event.wordId === item.wordId)
-      // Match ladderStates(): clocks can be rewound and equal timestamps retain insertion order.
-      .sort((left, right) => Date.parse(left.occurredAt) - Date.parse(right.occurredAt));
+  // Bucket once: a full rebuild touches every word, so per-item scans would be quadratic.
+  const wanted = new Set(items.map((item) => eventKey(item)));
+  const buckets = new Map<string, LearningEvent[]>();
+  for (const event of client.events) {
+    const key = eventKey(event);
+    if (!wanted.has(key)) continue;
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(event); else buckets.set(key, [event]);
+  }
+  const books = new Map(client.wordbooks.map((book) => [book.id, book]));
+  for (const item of items) {
+    // Match ladderStates(): clocks can be rewound and equal timestamps retain insertion order.
+    const events = (buckets.get(eventKey(item)) ?? []).sort((left, right) => Date.parse(left.occurredAt) - Date.parse(right.occurredAt));
     if (!events.length) {
       remove.run(clientId, item.wordbookId, item.wordId);
       continue;
     }
-    const book = client.wordbooks.find((candidate) => candidate.id === item.wordbookId);
+    const book = books.get(item.wordbookId);
     const state = replayLadder(events, undefined, reviewScheduleOf(book ?? {}));
+    const context = fsrsContextOf(client, book, cutoverAt);
+    const fsrs = replayFsrs(events, context);
     const updatedAt = state.lastStudiedAt ?? events.at(-1)?.occurredAt ?? new Date(0).toISOString();
-    upsert.run(studyStateParameters(clientId, item.wordbookId, item.wordId, state, updatedAt));
+    upsert.run({
+      ...studyStateParameters(clientId, item.wordbookId, item.wordId, state, updatedAt),
+      ...fsrsStateParameters(fsrs, context.timeZone),
+    });
   }
+}
+
+function fsrsStateParameters(state: WordStudyState, timeZone: string): Record<string, unknown> {
+  const dayInstant = (day: number | undefined) => day === undefined ? null : new Date(learningDayStart(day, timeZone) + 3_600_000).toISOString();
+  return {
+    fsrsLevel: state.level,
+    fsrsDue: state.nextReviewAt ?? null,
+    fsrsIntervalDays: state.reviewIntervalDays,
+    fsrsStability: state.stability ?? null,
+    fsrsDifficulty: state.difficulty ?? null,
+    fsrsReps: state.reps,
+    fsrsLapses: state.lapses,
+    fsrsSuspended: state.suspended ? 1 : 0,
+    fsrsRelearning: state.relearning ? 1 : 0,
+    fsrsLastReviewAt: dayInstant(state.lastReviewDay),
+    fsrsFirstLearnedAt: dayInstant(state.firstLearnedDay),
+    fsrsLevelReachedAt: state.levelReachedAt ?? null,
+  };
+}
+
+/** Additive FSRS projection columns; older releases never read or write them. */
+function ensureStudyStateFsrsColumns(db: Database.Database): void {
+  const columns = new Set((db.prepare("PRAGMA table_info(study_states)").all() as Array<{ name: string }>).map((column) => column.name));
+  const wanted: Array<[string, string]> = [
+    ["fsrs_level", "INTEGER"],
+    ["fsrs_due", "TEXT"],
+    ["fsrs_interval_days", "INTEGER"],
+    ["fsrs_stability", "REAL"],
+    ["fsrs_difficulty", "REAL"],
+    ["fsrs_reps", "INTEGER"],
+    ["fsrs_lapses", "INTEGER"],
+    ["fsrs_suspended", "INTEGER"],
+    ["fsrs_relearning", "INTEGER"],
+    ["fsrs_last_review_at", "TEXT"],
+    ["fsrs_first_learned_at", "TEXT"],
+    ["fsrs_level_reached_at", "TEXT"],
+  ];
+  for (const [name, type] of wanted) {
+    if (!columns.has(name)) db.exec(`ALTER TABLE study_states ADD COLUMN ${name} ${type}`);
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS study_states_fsrs_due_idx
+      ON study_states(client_id, wordbook_id, fsrs_suspended, fsrs_due, wordbook_word_id);
+    CREATE INDEX IF NOT EXISTS study_states_fsrs_level_idx
+      ON study_states(client_id, wordbook_id, fsrs_level, wordbook_word_id);
+  `);
+  const roundColumns = new Set((db.prepare("PRAGMA table_info(study_rounds)").all() as Array<{ name: string }>).map((column) => column.name));
+  if (!roundColumns.has("undo_json")) db.exec("ALTER TABLE study_rounds ADD COLUMN undo_json TEXT");
+}
+
+export function readFsrsCutover(db: Database.Database): string | undefined {
+  const row = db.prepare("SELECT value FROM metadata WHERE key = ?").get(FSRS_CUTOVER_KEY) as { value: string } | undefined;
+  return row?.value ? row.value : undefined;
+}
+
+/**
+ * First start with FSRS records the cutover (empty for a database without learning history) and
+ * (re)builds every `fsrs_*` projection column. The projection is rebuilt again whenever another
+ * release has written study data since (detected through the shared study generation counter),
+ * e.g. after a rollback and a renewed upgrade.
+ */
+export function ensureFsrsProjection(db: Database.Database, now: Date): { rebuilt: boolean; rows: number } {
+  const run = db.transaction(() => {
+    const hasCutover = Boolean(db.prepare("SELECT 1 FROM metadata WHERE key = ?").get(FSRS_CUTOVER_KEY));
+    if (!hasCutover) {
+      const hasHistory = Boolean(db.prepare("SELECT 1 FROM study_events LIMIT 1").get());
+      db.prepare("INSERT INTO metadata(key, value) VALUES (?, ?)").run(FSRS_CUTOVER_KEY, hasHistory ? now.toISOString() : "");
+    }
+    const generation = (db.prepare("SELECT value FROM metadata WHERE key = ?").get(STUDY_STATE_GENERATION_KEY) as { value: string } | undefined)?.value ?? "0";
+    const projected = (db.prepare("SELECT value FROM metadata WHERE key = ?").get(FSRS_PROJECTION_GENERATION_KEY) as { value: string } | undefined)?.value;
+    const stale = (db.prepare("SELECT COUNT(*) AS count FROM study_states WHERE fsrs_level IS NULL").get() as { count: number }).count;
+    if (hasCutover && projected === generation && stale === 0) return { rebuilt: false, rows: 0 };
+    const cutoverAt = readFsrsCutover(db);
+    const clients = loadPrivateClients(db);
+    let rows = 0;
+    for (const [clientId, client] of Object.entries(clients)) {
+      const affected = new Map<string, { wordbookId: string; wordId: string }>();
+      for (const event of client.events) affected.set(eventKey(event), { wordbookId: event.wordbookId, wordId: event.wordId });
+      // Rows without events (e.g. written by another release) are dropped like normal syncs do.
+      for (const row of db.prepare("SELECT wordbook_id, wordbook_word_id FROM study_states WHERE client_id = ?").all(clientId) as Array<{ wordbook_id: string; wordbook_word_id: string }>) {
+        const item = { wordbookId: row.wordbook_id, wordId: row.wordbook_word_id };
+        affected.set(eventKey(item), item);
+      }
+      syncStudyStates(db, clientId, client, affected.values(), cutoverAt);
+      rows += affected.size;
+    }
+    db.prepare(`
+      INSERT INTO metadata(key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(FSRS_PROJECTION_GENERATION_KEY, generation);
+    return { rebuilt: true, rows };
+  });
+  return run.immediate();
+}
+
+/** Record that the FSRS projection matches the given study generation (same write transaction). */
+export function markFsrsProjectionCurrent(db: Database.Database, generation: number): void {
+  db.prepare(`
+    INSERT INTO metadata(key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `).run(FSRS_PROJECTION_GENERATION_KEY, String(generation));
 }
 
 function studyStateParameters(
@@ -981,10 +1139,10 @@ function syncRounds(db: Database.Database, clientId: string, before: StudyRound[
   const upsert = db.prepare(`
     INSERT INTO study_rounds(
       id, client_id, wordbook_id, mode, scope, meaning_preference, exercise_types_json, position,
-      revision, created_at, updated_at, expires_at, completed_at
+      revision, created_at, updated_at, expires_at, completed_at, undo_json
     ) VALUES (
       @id, @clientId, @wordbookId, @mode, @scope, @meaningPreference, @exerciseTypesJson, @position,
-      @revision, @createdAt, @updatedAt, @expiresAt, @completedAt
+      @revision, @createdAt, @updatedAt, @expiresAt, @completedAt, @undoJson
     )
     ON CONFLICT(client_id, id) DO UPDATE SET
       wordbook_id = excluded.wordbook_id,
@@ -997,7 +1155,8 @@ function syncRounds(db: Database.Database, clientId: string, before: StudyRound[
       created_at = excluded.created_at,
       updated_at = excluded.updated_at,
       expires_at = excluded.expires_at,
-      completed_at = excluded.completed_at
+      completed_at = excluded.completed_at,
+      undo_json = excluded.undo_json
   `);
   for (const [position, round] of after.entries()) {
     const previous = old.get(round.id);
@@ -1016,6 +1175,7 @@ function syncRounds(db: Database.Database, clientId: string, before: StudyRound[
         updatedAt: round.updatedAt,
         expiresAt: round.expiresAt,
         completedAt: round.completedAt ?? null,
+        undoJson: round.undo?.length ? JSON.stringify(round.undo) : null,
       });
     }
     if (!previous || previous.wordIds !== round.wordIds) syncRoundValues(db, "study_round_word_ids", "wordbook_word_id", clientId, round.id, previous?.wordIds ?? [], round.wordIds);
