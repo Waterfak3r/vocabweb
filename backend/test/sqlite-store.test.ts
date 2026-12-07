@@ -538,10 +538,15 @@ test("SQLite getDashboard, listWordPage, and deduplicated Chinese POS options ma
     const dashboard = await store.getDashboard(CLIENT, book.id);
     assert.equal(dashboard?.wordbook.wordCount, 4);
     assert.equal(dashboard?.wordbook.progress.levels.l1, 1);
+    assert.equal(dashboard?.wordbook.reviewDueCount, 0);
     assert.equal(dashboard?.todayPlan.new.completed, 1);
     assert.equal(dashboard?.streakDays, 1);
     assert.equal(dashboard?.recentActivity.length, 1);
     assert.equal(dashboard?.recentActivity[0]?.levelAfter, 1);
+    assert.equal(dashboard?.recentActivity[0]?.pos, "adjective");
+    assert.equal(dashboard?.recentActivity[0]?.definition, "a. 普遍的, 流行的");
+    const listed = await store.listMyWordbooks(CLIENT, false);
+    assert.equal(listed[0]?.reviewDueCount, 0);
 
     const studyPreferences: WordbookStudyPreferences = {
       plan: { newWords: 20, dictation: 15, backlogReviews: 50 },

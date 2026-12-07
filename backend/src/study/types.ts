@@ -84,6 +84,8 @@ export interface MyWordbook {
 export interface MyWordbookCard {
   id: string; title: string; description: string; sourceCatalogId?: string; sourceRevisionId?: string; category?: string; createdAt: string; updatedAt: string;
   wordCount: number; progress: WordbookProgress; reviewSchedule: ReviewSchedule;
+  /** Number of learned words currently due for review according to reviewSchedule. */
+  reviewDueCount?: number;
   studyPreferences?: WordbookStudyPreferences;
 }
 
@@ -332,8 +334,8 @@ export interface StudyDashboard {
     review: { target: number; completed: number };
     dictation: { target: number; completed: number };
   };
-  /** Each entry carries the proficiency level the word held right after that event. */
-  recentActivity: Array<LearningEvent & { levelAfter: WordLevel }>;
+  /** Each entry carries the proficiency level the word held right after that event, plus brief meaning metadata. */
+  recentActivity: Array<LearningEvent & { levelAfter: WordLevel; pos?: string; definition?: string }>;
   calendar: Array<{ date: string; count: number; active: boolean }>;
   week: { newCount: number; reviewCount: number; dictationCount: number; total: number };
   streakDays: number;

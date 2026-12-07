@@ -1,4 +1,4 @@
-import { storageKey } from '../lib/storage'
+import { safeLocalStorage, storageKey } from '../lib/storage'
 
 export type EnglishAccent = 'gb' | 'us'
 
@@ -18,10 +18,12 @@ export function normalizePronunciationPreferences(value: unknown): Pronunciation
 }
 
 export function readPronunciationPreferences(
-  storage: Pick<Storage, 'getItem'> = window.localStorage,
+  storage?: Pick<Storage, 'getItem'>,
 ): PronunciationPreferences {
+  const target = storage ?? safeLocalStorage()
+  if (!target) return { ...DEFAULT_PRONUNCIATION_PREFERENCES }
   try {
-    return normalizePronunciationPreferences(JSON.parse(storage.getItem(KEY) ?? 'null'))
+    return normalizePronunciationPreferences(JSON.parse(target.getItem(KEY) ?? 'null'))
   } catch {
     return { ...DEFAULT_PRONUNCIATION_PREFERENCES }
   }
@@ -29,11 +31,13 @@ export function readPronunciationPreferences(
 
 export function writePronunciationPreferences(
   value: PronunciationPreferences,
-  storage: Pick<Storage, 'setItem'> = window.localStorage,
+  storage?: Pick<Storage, 'setItem'>,
 ): PronunciationPreferences {
   const normalized = normalizePronunciationPreferences(value)
+  const target = storage ?? safeLocalStorage()
+  if (!target) return normalized
   try {
-    storage.setItem(KEY, JSON.stringify(normalized))
+    target.setItem(KEY, JSON.stringify(normalized))
   } catch {
     // The active setting remains usable when storage is unavailable.
   }

@@ -17,6 +17,7 @@ import {
   reviewLane,
   reviewScheduleOf,
   shiftDay,
+  shortActivityMeaning,
   type State,
   type WordLadderState,
 } from "./ladder.js";
@@ -740,12 +741,30 @@ export class SqliteStudyStore extends BaseStore {
       const weekTotalIds = new Set([...weekNewIds, ...weekReviewIds, ...weekDictationIds]);
 
       const { deletedAt: _deletedAt, ...cardRest } = bookMeta;
+      const reviewDueTotal = reviewBreakdown.protected + reviewBreakdown.regular + reviewBreakdown.backlog;
       const wordbookCard: MyWordbookCard = {
         ...clone(cardRest),
         reviewSchedule: schedule,
         wordCount,
         progress: bookProgress,
+        reviewDueCount: reviewDueTotal,
       };
+
+      const recentMeaningByWordId = new Map<string, { pos?: string; definition?: string }>();
+      if (recentEvents.length > 0) {
+        const recentIds = [...new Set(recentEvents.map((event) => event.wordId))];
+        const placeholders = recentIds.map(() => "?").join(", ");
+        const recentWordRows = db.prepare(`
+          SELECT w.id, e.data_json AS entry_json, w.override_json
+          FROM wordbook_words w
+          JOIN dictionary_entries e ON e.id = w.entry_id
+          WHERE w.client_id = ? AND w.wordbook_id = ? AND w.id IN (${placeholders})
+        `).all(clientId, id, ...recentIds) as Array<{ id: string; entry_json: string; override_json: string | null }>;
+        for (const row of recentWordRows) {
+          const entry = JSON.parse(row.override_json ?? row.entry_json) as StudyWordEntry;
+          recentMeaningByWordId.set(row.id, shortActivityMeaning(entry));
+        }
+      }
 
       return {
         wordbook: wordbookCard,
@@ -760,7 +779,11 @@ export class SqliteStudyStore extends BaseStore {
             completed: completedDictation,
           },
         },
-        recentActivity: recentEvents.map((event) => ({ ...event, levelAfter: afterById.get(event.id) ?? 0 as WordLevel })),
+        recentActivity: recentEvents.map((event) => ({
+          ...event,
+          levelAfter: afterById.get(event.id) ?? 0 as WordLevel,
+          ...recentMeaningByWordId.get(event.wordId),
+        })),
         calendar,
         week: {
           newCount: weekNewIds.size,

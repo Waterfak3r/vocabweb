@@ -48,7 +48,7 @@ export function isQuickThemes(value: unknown): value is QuickThemes {
 }
 
 /** Legacy light/dark values now map to their restored original palettes. */
-export function readTheme(storage: StorageLike = window.localStorage): Theme {
+export function readTheme(storage?: StorageLike): Theme {
   const saved = readStorageString(THEME_KEY, storage)
   if (saved === 'light') return 'classic-light'
   if (saved === 'dark') return 'classic-dark'
@@ -57,7 +57,7 @@ export function readTheme(storage: StorageLike = window.localStorage): Theme {
 
 export function writeTheme(
   theme: Theme,
-  storage: StorageLike = window.localStorage,
+  storage?: StorageLike,
 ): boolean {
   return writeStorage(THEME_KEY, theme, storage)
 }
@@ -66,14 +66,14 @@ export function themeColorMeta(theme: Theme): string {
   return THEME_COLORS[theme]
 }
 
-export function readQuickThemes(storage: StorageLike = window.localStorage): QuickThemes {
+export function readQuickThemes(storage?: StorageLike): QuickThemes {
   const saved = readStorage<unknown>(QUICK_THEMES_KEY, storage)
   return isQuickThemes(saved) ? saved : DEFAULT_QUICK_THEMES
 }
 
 export function writeQuickThemes(
   themes: QuickThemes,
-  storage: StorageLike = window.localStorage,
+  storage?: StorageLike,
 ): boolean {
   return writeStorage(QUICK_THEMES_KEY, themes, storage)
 }

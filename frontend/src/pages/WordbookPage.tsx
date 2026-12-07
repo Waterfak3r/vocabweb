@@ -2,6 +2,7 @@ import '../styles/workspace.css'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { Button } from '../components/ui/Button'
+import { ConfirmDialog } from '../components/ui/ActionDialog'
 import { EmptyState } from '../components/ui/EmptyState'
 import { findPublishedUploadForWordbook } from '../components/marketplace/publishWordbook'
 import { DictationPrompt } from '../components/word/DictationPrompt'
@@ -190,11 +191,13 @@ function toRecentStudyRows(
   return activities.slice(0, 5).map((activity) => {
     const entry = entriesByWord.get(activity.word)
     const meaning = entry ? firstAvailableMeaning(entry) : undefined
+    const pos = meaning?.pos || activity.pos
+    const definition = meaning?.definition || activity.definition
     return {
       id: activity.id,
       word: activity.word,
-      pos: meaning?.pos || (entriesLoaded ? '暂无' : '待加载'),
-      definition: meaning?.definition || (entriesLoaded ? '暂无' : '开始学习后显示释义'),
+      pos: pos || (entriesLoaded || definition ? '暂无' : '待加载'),
+      definition: definition || (entriesLoaded ? '暂无' : '开始学习后显示释义'),
       ...activityResult(activity),
       time: formatActivityTime(activity.occurredAt),
     }
@@ -335,6 +338,7 @@ export function WordbookPage() {
   useDocumentTitle('我的单词本')
   const [searchParams, setSearchParams] = useSearchParams()
   const resumeImportDraftId = searchParams.get(IMPORT_DRAFT_QUERY_PARAM)?.trim() || undefined
+  const deepLinkMode = searchParams.get('mode')?.trim() || undefined
   const { user, loading: authLoading } = useAuth()
   const [books, setBooks] = useState<WorkspaceBook[]>([])
   const [favoriteCatalog, setFavoriteCatalog] = useState<CatalogWordbook[]>([])
@@ -357,6 +361,8 @@ export function WordbookPage() {
   const [showImporter, setShowImporter] = useState(false)
   const [importTargetId, setImportTargetId] = useState<string | undefined>()
   const [recycleCandidate, setRecycleCandidate] = useState<WorkspaceBook | null>(null)
+  const [purgeCandidate, setPurgeCandidate] = useState<WorkspaceBook | null>(null)
+  const [purgeBusy, setPurgeBusy] = useState(false)
   const [showWordManager, setShowWordManager] = useState(false)
   const [wordManagerLevel, setWordManagerLevel] = useState<WordManagerLevelFilter>('all')
   const [contributionBookId, setContributionBookId] = useState<string | null>(null)
@@ -697,7 +703,7 @@ export function WordbookPage() {
       : Promise.resolve()
 
     await Promise.all([dashboardTask, wordsTask])
-    if (dashboardRequest.current !== requestId) return false
+    if (dashboardRequest.current !== requestId) return !dashboardFailed && !wordsFailed
     if (dashboardFailed || wordsFailed) {
       setNotice(dashboardFailed && wordsFailed
         ? '词本详情加载失败，请稍后重试。'
@@ -894,13 +900,48 @@ export function WordbookPage() {
     }
   }
 
+  useEffect(() => {
+    if (loading || (deepLinkMode !== 'flashcards' && deepLinkMode !== 'dictation')) return
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current)
+      next.delete('mode')
+      return next
+    }, { replace: true })
+
+    if (!selectedBook) {
+      setNotice(`请先创建或从单词广场加入一个单词本，再开始${deepLinkMode === 'dictation' ? '听写训练' : '单词卡学习'}。`)
+      return
+    }
+    if (deepLinkMode === 'flashcards') {
+      const nextMode: StudyMode = selectedBook.progress.unstudied > 0 ? 'new' : 'review'
+      studyProgressCommittedRef.current = false
+      setStudyScope('standard')
+      setStudyMode(nextMode)
+      return
+    }
+
+    const bookSnapshot = selectedBook
+    const wordbookId = bookSnapshot.id
+    void ensureFullEntries(wordbookId)
+      .then((entries) => {
+        if (!entries || selectedBookIdRef.current !== wordbookId) return
+        const derived = deriveStudyEntries(entries, bookSnapshot.reviewSchedule)
+        if (derived.dictationEntries.length === 0) {
+          setNotice('当前词本暂无可用于听写训练的单词，请先学习一些单词。')
+          return
+        }
+        studyProgressCommittedRef.current = false
+        setStudyScope('standard')
+        setStudyMode('dictation')
+      })
+      .catch(() => undefined)
+  }, [deepLinkMode, ensureFullEntries, loading, selectedBook, setSearchParams])
+
   async function finishImport(created: MyWordbook) {
     const existed = books.some((book) => book.id === created.id)
     selectedBookIdRef.current = created.id
-    const [listSynced, detailSynced] = await Promise.all([
-      refreshMyWordbooks(created.id),
-      refreshSelectedBook(created.id, 'all'),
-    ])
+    const listSynced = await refreshMyWordbooks(created.id)
+    const detailSynced = await refreshSelectedBook(created.id, 'all')
     setNotice(listSynced && detailSynced
       ? existed ? `已更新「${created.title}」。` : `已创建「${created.title}」。`
       : `已保存「${created.title}」，部分统计同步失败，请稍后重试。`)
@@ -992,16 +1033,26 @@ export function WordbookPage() {
     }
   }
 
-  async function purgeBook(book: WorkspaceBook) {
+  function purgeBook(book: WorkspaceBook) {
     if (!api) return
-    if (!window.confirm(`彻底删除「${book.title}」？词本和它的学习记录将无法恢复。`)) return
+    setPurgeCandidate(book)
+  }
+
+  async function confirmPurgeBook() {
+    if (!api || !purgeCandidate) return
+    const target = purgeCandidate
+    setPurgeBusy(true)
     try {
-      await api.purgeMyWordbook(book.id)
-      invalidateWordbookStudyCache(cacheClientId, book.id)
-      setRemoteTrash((items) => items.filter((item) => item.id !== book.id))
+      await api.purgeMyWordbook(target.id)
+      invalidateWordbookStudyCache(cacheClientId, target.id)
+      setRemoteTrash((items) => items.filter((item) => item.id !== target.id))
+      setPurgeCandidate(null)
       setNotice('词本已彻底删除。')
     } catch {
+      setPurgeCandidate(null)
       setNotice('彻底删除失败，请稍后重试。')
+    } finally {
+      setPurgeBusy(false)
     }
   }
 
@@ -1132,6 +1183,16 @@ export function WordbookPage() {
         />
       </Suspense>}
       {publishDialog}
+      <ConfirmDialog
+        open={purgeCandidate !== null}
+        title={purgeCandidate ? `彻底删除「${purgeCandidate.title}」？` : '彻底删除词本？'}
+        body="词本和它的学习记录将被永久清除，无法恢复。"
+        confirmLabel="彻底删除"
+        tone="danger"
+        busy={purgeBusy}
+        onConfirm={() => { void confirmPurgeBook() }}
+        onCancel={() => setPurgeCandidate(null)}
+      />
     </>
   }
 
@@ -1475,6 +1536,16 @@ export function WordbookPage() {
         />
       </Suspense>}
       {publishDialog}
+      <ConfirmDialog
+        open={purgeCandidate !== null}
+        title={purgeCandidate ? `彻底删除「${purgeCandidate.title}」？` : '彻底删除词本？'}
+        body="词本和它的学习记录将被永久清除，无法恢复。"
+        confirmLabel="彻底删除"
+        tone="danger"
+        busy={purgeBusy}
+        onConfirm={() => { void confirmPurgeBook() }}
+        onCancel={() => setPurgeCandidate(null)}
+      />
     </section>
   )
 }

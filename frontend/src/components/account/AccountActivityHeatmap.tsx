@@ -11,9 +11,9 @@ import type { AccountStudyProfile } from '../../data/workspaceApi'
 
 const ACTIVITY_RANGES = [30, 90] as const
 const ACTIVITY_VIEWS = [
-  { id: 'daily', label: 'Daily', accessibleLabel: '每日' },
-  { id: 'weekly', label: 'Weekly', accessibleLabel: '每周' },
-  { id: 'cumulative', label: 'Cumulative', accessibleLabel: '累计' },
+  { id: 'daily', label: '按日', accessibleLabel: '按日' },
+  { id: 'weekly', label: '按周', accessibleLabel: '按周' },
+  { id: 'cumulative', label: '累计', accessibleLabel: '累计' },
 ] as const
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日']
 

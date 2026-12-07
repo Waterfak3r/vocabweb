@@ -18,6 +18,7 @@ import {
 } from '../data/marketplaceCatalogCache'
 import { getStudyClientId } from '../data/studyApi'
 import { ContributorAvatars } from '../components/account/ContributorAvatars'
+import { ConfirmDialog, PromptDialog } from '../components/ui/ActionDialog'
 import { PublishWordbookDialog } from '../components/marketplace/PublishWordbookDialog'
 import {
   hasOpenVisibilityChanges,
@@ -64,9 +65,9 @@ export type MarketplaceBook = {
   contributors?: CatalogContributor[]
 }
 const MARKETPLACE_CATEGORIES = ['全部', 'IELTS', 'TOEFL', 'GRE', '高考', '四级', '六级', '考研', '写作', '阅读', '听力', '口语']
-const MARKETPLACE_EXAM_FILTERS = ['IELTS', 'TOEFL', 'GRE', '高考', '四级', '六级']
+const MARKETPLACE_EXAM_FILTERS = ['IELTS', 'TOEFL', 'GRE', '高考', '四级', '六级', '考研']
 const MARKETPLACE_GOAL_FILTERS = ['写作', '阅读', '听力', '口语']
-type MarketplaceSort = 'popular' | 'latest' | 'rating'
+type MarketplaceSort = 'popular' | 'latest'
 type MarketplaceView = 'grid' | 'list'
 
 export type MarketplaceUrlState = {
@@ -87,7 +88,7 @@ export function readMarketplaceUrlState(params: URLSearchParams): MarketplaceUrl
     category: category && MARKETPLACE_CATEGORIES.includes(category) ? category : '全部',
     examFilters: [...new Set(params.getAll('exam').filter((value) => MARKETPLACE_EXAM_FILTERS.includes(value)))],
     goalFilters: [...new Set(params.getAll('goal').filter((value) => MARKETPLACE_GOAL_FILTERS.includes(value)))],
-    sort: sort === 'latest' || sort === 'rating' ? sort : 'popular',
+    sort: sort === 'latest' ? 'latest' : 'popular',
     view: view === 'list' ? 'list' : 'grid',
   }
 }
@@ -168,14 +169,14 @@ export function catalogToMarketplace(book: CatalogWordbook, index: number): Mark
 export function marketplaceCatalogQuery(
   examFilters: readonly string[],
   goalFilters: readonly string[],
-  sort: 'popular' | 'latest' | 'rating',
+  sort: 'popular' | 'latest',
 ): CatalogQuery {
   return {
     // A single filter can be narrowed server-side. With multiple selections the
     // UI means OR, so fetch the full shelf and apply the OR locally.
     ...(examFilters.length === 1 ? { exam: examFilters[0] as CatalogExam } : {}),
     ...(goalFilters.length === 1 ? { goal: goalFilters[0] as LearningGoal } : {}),
-    sort: sort === 'popular' ? 'hot' : sort === 'latest' ? 'newest' : 'rating',
+    sort: sort === 'latest' ? 'newest' : 'hot',
   }
 }
 
@@ -220,6 +221,11 @@ export function MarketplacePage() {
   const [filtersExpanded, setFiltersExpanded] = useState(false)
   const [showPublish, setShowPublish] = useState(false)
   const [publishTarget, setPublishTarget] = useState<CatalogWordbook | null>(null)
+  const [showShareImportDialog, setShowShareImportDialog] = useState(false)
+  const [shareImportBusy, setShareImportBusy] = useState(false)
+  const [copyCodeFallback, setCopyCodeFallback] = useState<string | null>(null)
+  const [deleteUploadTarget, setDeleteUploadTarget] = useState<MarketplaceBook | null>(null)
+  const [deleteUploadBusy, setDeleteUploadBusy] = useState(false)
   const { user: authUser, loading: authLoading } = useAuth()
   const isLoggedIn = authUser !== null
   const api = getWorkspaceApi()
@@ -313,9 +319,7 @@ export function MarketplacePage() {
     if (collection !== 'all') {
       source.sort((left, right) => sort === 'latest'
         ? right.createdAt.localeCompare(left.createdAt)
-        : sort === 'rating'
-          ? right.rating - left.rating
-          : right.uses - left.uses)
+        : right.uses - left.uses)
     }
     return source.map(catalogToMarketplace)
   }, [activeCatalog, collection, sort])
@@ -382,21 +386,28 @@ export function MarketplacePage() {
     await refreshRemote()
   }
 
-  async function importShareCode() {
-    const code = window.prompt('输入分享码')?.trim()
-    if (!code) return
-    if (api) {
-      try {
-        const result = await api.importShareCode(code)
-        await refreshRemote()
-        setSyncMessage(`已导入「${result.wordbook.title}」。`)
-        return
-      } catch {
-        setSyncMessage('分享码未能同步，请检查后重试。')
-        return
-      }
+  function importShareCode() {
+    if (!api) {
+      setSyncMessage('未配置后端，无法导入分享码。')
+      return
     }
-    setSyncMessage('未配置后端，无法导入分享码。')
+    setShowShareImportDialog(true)
+  }
+
+  async function submitShareCode(code: string) {
+    if (!api || !code) return
+    setShareImportBusy(true)
+    try {
+      const result = await api.importShareCode(code)
+      setShowShareImportDialog(false)
+      await refreshRemote()
+      setSyncMessage(`已导入「${result.wordbook.title}」。`)
+    } catch {
+      setShowShareImportDialog(false)
+      setSyncMessage('分享码未能同步，请检查后重试。')
+    } finally {
+      setShareImportBusy(false)
+    }
   }
 
   async function toggleFavorite(id: string) {
@@ -409,15 +420,28 @@ export function MarketplacePage() {
     try { await api.addCatalog(book.id); await refreshRemote(); setSyncMessage(`已加入「${book.title}」。`) } catch { setSyncMessage('加入词本失败，请稍后重试。') }
   }
 
-  async function deleteUpload(book: MarketplaceBook) {
+  function deleteUpload(book: MarketplaceBook) {
     if (!api) return
-    const contributionWarning = (book.openContributionCount ?? 0) > 0
-      ? `还有 ${book.openContributionCount} 条待处理建议，删除后这些建议也将无法继续处理。`
-      : ''
-    if (!window.confirm(`从广场删除「${book.title}」？${contributionWarning}已被其他人加入的副本不受影响。`)) return
+    setDeleteUploadTarget(book)
+  }
+
+  async function confirmDeleteUpload() {
+    if (!api || !deleteUploadTarget) return
+    const target = deleteUploadTarget
+    setDeleteUploadBusy(true)
     // refreshRemote drives both the main catalog grid and the derived 我的上传/收藏 rails,
     // and carries the refreshSeq request-race guard.
-    try { await api.deleteCatalogUpload(book.id); await refreshRemote(); setSyncMessage(`已从广场删除「${book.title}」。`) } catch { setSyncMessage('删除失败，请稍后重试。') }
+    try {
+      await api.deleteCatalogUpload(target.id)
+      setDeleteUploadTarget(null)
+      await refreshRemote()
+      setSyncMessage(`已从广场删除「${target.title}」。`)
+    } catch {
+      setDeleteUploadTarget(null)
+      setSyncMessage('删除失败，请稍后重试。')
+    } finally {
+      setDeleteUploadBusy(false)
+    }
   }
 
   async function copyShareCode(book: MarketplaceBook) {
@@ -432,8 +456,8 @@ export function MarketplacePage() {
       setSyncMessage(`邀请码已复制：${code}`)
     } catch {
       // Insecure contexts (and browsers without the async clipboard API) fall
-      // back to a prompt the user can copy from manually.
-      window.prompt('复制邀请码', code)
+      // back to an in-app selectable input dialog.
+      setCopyCodeFallback(code)
     }
   }
 
@@ -510,9 +534,9 @@ export function MarketplacePage() {
           </div>
           <div id="market-filter-options" className="market-filter-options" hidden={!filterPanelOpen}>
             <div className="market-filter-options-inner">
-              <fieldset><legend>考试类型</legend><div className="filter-grid"><Toggle label="IELTS" checked={examFilters.includes('IELTS')} onChange={() => toggleFilter('IELTS', setExamFilters)} /><Toggle label="TOEFL" checked={examFilters.includes('TOEFL')} onChange={() => toggleFilter('TOEFL', setExamFilters)} /><Toggle label="GRE" checked={examFilters.includes('GRE')} onChange={() => toggleFilter('GRE', setExamFilters)} /><Toggle label="高考" checked={examFilters.includes('高考')} onChange={() => toggleFilter('高考', setExamFilters)} /><Toggle label="四级" checked={examFilters.includes('四级')} onChange={() => toggleFilter('四级', setExamFilters)} /><Toggle label="六级" checked={examFilters.includes('六级')} onChange={() => toggleFilter('六级', setExamFilters)} /></div></fieldset>
+              <fieldset><legend>考试类型</legend><div className="filter-grid">{MARKETPLACE_EXAM_FILTERS.map((exam) => <Toggle key={exam} label={exam} checked={examFilters.includes(exam)} onChange={() => toggleFilter(exam, setExamFilters)} />)}</div></fieldset>
               <fieldset><legend>学习目标</legend><div className="filter-grid"><Toggle label="写作" checked={goalFilters.includes('写作')} onChange={() => toggleFilter('写作', setGoalFilters)} /><Toggle label="阅读" checked={goalFilters.includes('阅读')} onChange={() => toggleFilter('阅读', setGoalFilters)} /><Toggle label="听力" checked={goalFilters.includes('听力')} onChange={() => toggleFilter('听力', setGoalFilters)} /><Toggle label="口语" checked={goalFilters.includes('口语')} onChange={() => toggleFilter('口语', setGoalFilters)} /></div></fieldset>
-              <fieldset><legend>排序方式</legend><div className="filter-radio">{([['popular', '热门'], ['latest', '最近更新'], ['rating', '评分最高']] as const).map(([value, label]) => <label key={value}><input type="radio" name="market-sort" checked={sort === value} onChange={() => setSort(value)} />{label}</label>)}</div></fieldset>
+              <fieldset><legend>排序方式</legend><div className="filter-radio">{([['popular', '推荐排序'], ['latest', '最近更新']] as const).map(([value, label]) => <label key={value}><input type="radio" name="market-sort" checked={sort === value} onChange={() => setSort(value)} />{label}</label>)}</div></fieldset>
               <button className="clear-filters" type="button" onClick={() => { setExamFilters([]); setGoalFilters([]); setActiveCategory('全部'); setQuery('') }}>清空筛选</button>
             </div>
           </div>
@@ -521,7 +545,7 @@ export function MarketplacePage() {
         <div className="market-content">
           {(syncMessage || loadError) && <p className="market-sync-note" role="status">{syncMessage || loadError}</p>}
           {collection !== 'all' && <div className="market-collection-heading"><div><p className="marginal">个人集合</p><h2>{collection === 'favorites' ? '我的全部收藏' : '我的全部上传'}</h2></div><Link to="/marketplace">返回全部词库</Link></div>}
-          <div className="market-toolbar"><div className="category-tabs" role="tablist" aria-label="词库类别">{MARKETPLACE_CATEGORIES.map((category) => <button key={category} type="button" role="tab" aria-selected={activeCategory === category} className={activeCategory === category ? 'active' : ''} onClick={() => setActiveCategory(category)}>{category}</button>)}</div><div className="view-controls"><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)} aria-label="排序"><option value="popular">推荐排序</option><option value="latest">最近更新</option><option value="rating">评分最高</option></select><button className={view === 'grid' ? 'active' : ''} type="button" aria-label="网格视图" onClick={() => setView('grid')}><MarketplaceIcon name="grid" /></button><button className={view === 'list' ? 'active' : ''} type="button" aria-label="列表视图" onClick={() => setView('list')}><MarketplaceIcon name="list" /></button></div></div>
+          <div className="market-toolbar"><div className="category-tabs" role="tablist" aria-label="词库类别">{MARKETPLACE_CATEGORIES.map((category) => <button key={category} type="button" role="tab" aria-selected={activeCategory === category} className={activeCategory === category ? 'active' : ''} onClick={() => setActiveCategory(category)}>{category}</button>)}</div><div className="view-controls"><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)} aria-label="排序"><option value="popular">推荐排序</option><option value="latest">最近更新</option></select><button className={view === 'grid' ? 'active' : ''} type="button" aria-label="网格视图" onClick={() => setView('grid')}><MarketplaceIcon name="grid" /></button><button className={view === 'list' ? 'active' : ''} type="button" aria-label="列表视图" onClick={() => setView('list')}><MarketplaceIcon name="list" /></button></div></div>
           {activeCatalog === null ? (
             <div className="market-empty"><h2>正在加载词库</h2></div>
           ) : filtered.length ? (
@@ -602,6 +626,40 @@ export function MarketplacePage() {
           onFinished={(message) => { void finishPublish(message) }}
         />
       )}
+      <PromptDialog
+        open={showShareImportDialog}
+        title="从分享码导入"
+        body="输入词书发布者分享的邀请码，将对应词书复制到我的单词本。"
+        label="分享码"
+        placeholder="输入分享码"
+        confirmLabel="导入"
+        busy={shareImportBusy}
+        onSubmit={(code) => { void submitShareCode(code) }}
+        onCancel={() => setShowShareImportDialog(false)}
+      />
+      <PromptDialog
+        open={copyCodeFallback !== null}
+        title="复制邀请码"
+        body="当前环境无法自动写入剪贴板，请手动复制下方邀请码："
+        label="邀请码"
+        initialValue={copyCodeFallback ?? ''}
+        readOnly
+        cancelLabel="关闭"
+        onSubmit={() => setCopyCodeFallback(null)}
+        onCancel={() => setCopyCodeFallback(null)}
+      />
+      <ConfirmDialog
+        open={deleteUploadTarget !== null}
+        title={deleteUploadTarget ? `从广场删除「${deleteUploadTarget.title}」？` : '从广场删除词书？'}
+        body={deleteUploadTarget
+          ? `${(deleteUploadTarget.openContributionCount ?? 0) > 0 ? `还有 ${deleteUploadTarget.openContributionCount} 条待处理建议，删除后这些建议也将无法继续处理。` : ''}已被其他人加入的副本不受影响。`
+          : ''}
+        confirmLabel="确认删除"
+        tone="danger"
+        busy={deleteUploadBusy}
+        onConfirm={() => { void confirmDeleteUpload() }}
+        onCancel={() => setDeleteUploadTarget(null)}
+      />
     </section>
   )
 }

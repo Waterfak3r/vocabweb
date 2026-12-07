@@ -1,4 +1,4 @@
-import { storageKey } from '../lib/storage'
+import { safeLocalStorage, storageKey } from '../lib/storage'
 
 export type MeaningPreference = 'zh' | 'en'
 export type StudyModeKey = 'new' | 'review' | 'dictation'
@@ -180,20 +180,24 @@ function readAll(storage: Pick<Storage, 'getItem'>): StoredPreferences {
 
 export function readStudyPreferences(
   wordbookId: string,
-  storage: Pick<Storage, 'getItem'> = window.localStorage,
+  storage?: Pick<Storage, 'getItem'>,
 ) {
-  return readAll(storage)[wordbookId] ?? structuredClone(DEFAULT_STUDY_PREFERENCES)
+  const target = storage ?? safeLocalStorage()
+  if (!target) return structuredClone(DEFAULT_STUDY_PREFERENCES)
+  return readAll(target)[wordbookId] ?? structuredClone(DEFAULT_STUDY_PREFERENCES)
 }
 
 export function writeStudyPreferences(
   wordbookId: string,
   preferences: WordbookStudyPreferences,
-  storage: Pick<Storage, 'getItem' | 'setItem'> = window.localStorage,
+  storage?: Pick<Storage, 'getItem' | 'setItem'>,
 ) {
+  const target = storage ?? safeLocalStorage()
+  if (!target) return
   try {
-    const all = readAll(storage)
+    const all = readAll(target)
     all[wordbookId] = normalizeStudyPreferences(preferences)
-    storage.setItem(PREFERENCES_KEY, JSON.stringify(all))
+    target.setItem(PREFERENCES_KEY, JSON.stringify(all))
   } catch (error) {
     // Storage may be unavailable in privacy mode; the in-memory UI still works.
     console.warn('学习偏好未能保存到本地存储', error)

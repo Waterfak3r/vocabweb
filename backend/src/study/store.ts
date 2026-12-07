@@ -17,8 +17,8 @@ import {
 } from "./collaboration.js";
 import {
   BATCH_SIZE, DEFAULT_WORDBOOK_STUDY_PREFERENCES, RETENTION_MS, card, catalogCard as buildCatalogCard, clone, compactLearningEvents, day, defaultClient,
-  EMPTY, eventsByWordbook, ladderEventLevels, ladderOf, ladderReplay, ladderStates, migrate, progressFromStates, queueItem, replayLadder, reviewDue, reviewLane, reviewScheduleOf,
-  sameMeanings, shiftDay, studiedWord, toCatalogWords, toWordbookWords, visibleTo,
+  dueReviewCountFromStates, EMPTY, eventsByWordbook, ladderEventLevels, ladderOf, ladderReplay, ladderStates, migrate, progressFromStates, queueItem, replayLadder, reviewDue, reviewLane, reviewScheduleOf,
+  sameMeanings, shiftDay, shortActivityMeaning, studiedWord, toCatalogWords, toWordbookWords, visibleTo,
 } from "./ladder.js";
 import { entryIdOf } from "./entry-id.js";
 import type { ClientData, State } from "./ladder.js";
@@ -1190,10 +1190,15 @@ export abstract class BaseStore implements StudyStore {
   async listMyWordbooks(clientId: string, trash: boolean): Promise<MyWordbookCard[]> { return await this.read((state) => {
     const client = this.clientView(state, clientId);
     const events = eventsByWordbook(client.events);
+    const now = this.now();
     return client.wordbooks
       .filter((book) => Boolean(book.deletedAt) === trash)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((book) => card(book, events.get(book.id) ?? []));
+      .map((book) => {
+        const bookEvents = events.get(book.id) ?? [];
+        const states = ladderStates(bookEvents, reviewScheduleOf(book));
+        return card(book, bookEvents, progressFromStates(book, states), dueReviewCountFromStates(book, states, now));
+      });
   }); }
   async createMyWordbook(clientId: string, input: CreateMyWordbookInput): Promise<MyWordbookCard> { return await this.mutateClient(clientId, (state) => {
     const at = this.now().toISOString(); const client = this.client(state, clientId);
@@ -1211,7 +1216,14 @@ export abstract class BaseStore implements StudyStore {
     book.updatedAt = this.now().toISOString();
     return card(book, client.events);
   }); }
-  async getMyWordbook(clientId: string, id: string): Promise<MyWordbookCard | null> { return await this.read((state) => { const client = this.clientView(state, clientId); const book = client.wordbooks.find((item) => item.id === id && !item.deletedAt); return book ? card(book, client.events) : null; }); }
+  async getMyWordbook(clientId: string, id: string): Promise<MyWordbookCard | null> { return await this.read((state) => {
+    const client = this.clientView(state, clientId);
+    const book = client.wordbooks.find((item) => item.id === id && !item.deletedAt);
+    if (!book) return null;
+    const bookEvents = client.events.filter((event) => event.wordbookId === id);
+    const states = ladderStates(bookEvents, reviewScheduleOf(book));
+    return card(book, bookEvents, progressFromStates(book, states), dueReviewCountFromStates(book, states, this.now()));
+  }); }
   async deleteMyWordbook(clientId: string, id: string): Promise<boolean> { return await this.mutateClient(clientId, (state) => { const client = this.client(state, clientId); const book = client.wordbooks.find((item) => item.id === id && !item.deletedAt); if (!book) return false; const at = this.now().toISOString(); book.deletedAt = at; book.updatedAt = at; client.studyRounds = client.studyRounds.filter((round) => round.wordbookId !== id); return true; }); }
   async restoreMyWordbook(clientId: string, id: string): Promise<MyWordbookCard | null> { return await this.mutateClient(clientId, (state) => { const client = this.client(state, clientId); const book = client.wordbooks.find((item) => item.id === id && item.deletedAt); if (!book) return null; book.deletedAt = undefined; book.updatedAt = this.now().toISOString(); return card(book, client.events); }); }
   async listWords(clientId: string, id: string, status?: WordLearningStatus): Promise<LearningQueueItem[] | null> { return await this.read((state) => {
@@ -1958,8 +1970,11 @@ export abstract class BaseStore implements StudyStore {
     // The 结果 column shows the proficiency a word held right after each study action.
     // Reverse first so equal-millisecond events retain newest-insertion-first
     // ordering under JavaScript's stable sort.
+    const wordsById = new Map(book.words.map((word) => [word.id, word]));
+    const wordsByText = new Map(book.words.map((word) => [word.word, word]));
+    const reviewDueTotal = reviewBreakdown.protected + reviewBreakdown.regular + reviewBreakdown.backlog;
     return {
-      wordbook: card(book, events, bookProgress),
+      wordbook: card(book, events, bookProgress, reviewDueTotal),
       todayPlan: {
         new: {
           target: Math.max(completedNew, Math.min(preferences.plan.newWords, completedNew + newAvailable)),
@@ -1972,7 +1987,11 @@ export abstract class BaseStore implements StudyStore {
         },
       },
       recentActivity: clone([...activityEvents].reverse().sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).slice(0, 5))
-        .map((event) => ({ ...event, levelAfter: afterById.get(event.id) ?? 0 as WordLevel })),
+        .map((event) => ({
+          ...event,
+          levelAfter: afterById.get(event.id) ?? 0 as WordLevel,
+          ...shortActivityMeaning(wordsById.get(event.wordId) ?? wordsByText.get(event.word)),
+        })),
       calendar,
       week: { newCount: weekNew, reviewCount: weekReview, dictationCount: weekDictation, total: weekTotalIds.size },
       streakDays: streak,

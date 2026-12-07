@@ -143,7 +143,9 @@ export function summarizeMyWordbooks(wordbooks: readonly MyWordbook[]): StudySum
   const now = new Date()
   const recent = mostRecentWordbook(wordbooks)
   const totalWords = wordbooks.reduce((sum, book) => sum + book.wordCount, 0)
-  const reviewDue = recent ? recent.progress.review + recent.progress.learning : 0
+  const reviewDue = recent
+    ? (recent.reviewDueCount ?? (recent.progress.review + recent.progress.learning))
+    : 0
   const dictationDue = recent ? recent.wordCount - recent.progress.unstudied : 0
   return {
     date: now.toISOString().slice(0, 10),

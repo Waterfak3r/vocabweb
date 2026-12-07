@@ -2,6 +2,15 @@ const STORAGE_PREFIX = 'vocab-ielts'
 
 export type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
+/** Safely access window.localStorage without throwing SecurityError in strict privacy modes. */
+export function safeLocalStorage(): StorageLike | undefined {
+  try {
+    return typeof window === 'undefined' ? undefined : window.localStorage
+  } catch {
+    return undefined
+  }
+}
+
 export function storageKey(name: string, version: number): string {
   return `${STORAGE_PREFIX}:${name}:v${version}`
 }
@@ -28,10 +37,12 @@ export function parseStorageJson(raw: string | null): unknown | null {
 /** Read + JSON-parse; returns null on missing or corrupted data. */
 export function readStorage<T>(
   key: string,
-  storage: StorageLike = window.localStorage,
+  storage?: StorageLike,
 ): T | null {
+  const target = storage ?? safeLocalStorage()
+  if (!target) return null
   try {
-    return parseStorageJson(storage.getItem(key)) as T | null
+    return parseStorageJson(target.getItem(key)) as T | null
   } catch {
     return null
   }
@@ -44,10 +55,12 @@ export function readStorage<T>(
  */
 export function readStorageString(
   key: string,
-  storage: StorageLike = window.localStorage,
+  storage?: StorageLike,
 ): string | null {
+  const target = storage ?? safeLocalStorage()
+  if (!target) return null
   try {
-    const raw = storage.getItem(key)
+    const raw = target.getItem(key)
     if (raw === null) return null
     try {
       const parsed: unknown = JSON.parse(raw)
@@ -64,10 +77,12 @@ export function readStorageString(
 export function writeStorage(
   key: string,
   value: unknown,
-  storage: StorageLike = window.localStorage,
+  storage?: StorageLike,
 ): boolean {
+  const target = storage ?? safeLocalStorage()
+  if (!target) return false
   try {
-    storage.setItem(key, JSON.stringify(value))
+    target.setItem(key, JSON.stringify(value))
     return true
   } catch (error) {
     // Non-fatal: the app keeps working in memory, but callers can warn the user.
@@ -83,10 +98,12 @@ export function writeStorage(
 export function writeStorageString(
   key: string,
   value: string,
-  storage: StorageLike = window.localStorage,
+  storage?: StorageLike,
 ): boolean {
+  const target = storage ?? safeLocalStorage()
+  if (!target) return false
   try {
-    storage.setItem(key, value)
+    target.setItem(key, value)
     return true
   } catch (error) {
     // Non-fatal: the app keeps working in memory, but callers can warn the user.
@@ -97,10 +114,12 @@ export function writeStorageString(
 
 export function removeStorage(
   key: string,
-  storage: StorageLike = window.localStorage,
+  storage?: StorageLike,
 ): void {
+  const target = storage ?? safeLocalStorage()
+  if (!target) return
   try {
-    storage.removeItem(key)
+    target.removeItem(key)
   } catch {
     // ignore
   }

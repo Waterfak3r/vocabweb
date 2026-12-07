@@ -91,11 +91,11 @@ export const DEFAULT_WORDBOOK_STUDY_PREFERENCES: WordbookStudyPreferences = {
     dictation: {
       meaningPreference: "zh",
       showExamples: true,
-      showPhonetic: true,
-      autoPlayAudio: false,
+      showPhonetic: false,
+      autoPlayAudio: true,
       underlineMistakes: true,
-      showMeaning: true,
-      showCharacterMask: false,
+      showMeaning: false,
+      showCharacterMask: true,
     },
   },
 };
@@ -428,9 +428,43 @@ export function progressFromStates(book: MyWordbook, states: Map<string, WordLad
 export function progress(book: MyWordbook, events: LearningEvent[]): WordbookProgress {
   return progressFromStates(book, ladderStates(events, reviewScheduleOf(book)));
 }
-export function card(book: MyWordbook, events: LearningEvent[], precomputedProgress?: WordbookProgress): MyWordbookCard {
+export function dueReviewCountFromStates(
+  book: MyWordbook,
+  states: Map<string, WordLadderState>,
+  now: Date,
+): number {
+  const schedule = reviewScheduleOf(book);
+  let count = 0;
+  for (const word of book.words) {
+    if (reviewDue(ladderOf(states, word.id), now, schedule)) count += 1;
+  }
+  return count;
+}
+export function shortActivityMeaning(entry: StudyWordEntry | undefined): { pos?: string; definition?: string } {
+  if (!entry) return {};
+  const first = entry.meanings.find((meaning) => meaning.definition.trim()) ?? entry.meanings[0];
+  const zh = entry.zhMeaning?.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
+  const definition = zh || first?.definition.trim();
+  const pos = first?.pos?.trim() || undefined;
+  return {
+    ...(pos ? { pos } : {}),
+    ...(definition ? { definition } : {}),
+  };
+}
+export function card(
+  book: MyWordbook,
+  events: LearningEvent[],
+  precomputedProgress?: WordbookProgress,
+  reviewDueCount?: number,
+): MyWordbookCard {
   const { words: _words, deletedAt: _deletedAt, ...rest } = book;
-  return { ...clone(rest), reviewSchedule: reviewScheduleOf(book), wordCount: book.words.length, progress: precomputedProgress ?? progress(book, events) };
+  return {
+    ...clone(rest),
+    reviewSchedule: reviewScheduleOf(book),
+    wordCount: book.words.length,
+    progress: precomputedProgress ?? progress(book, events),
+    ...(reviewDueCount !== undefined ? { reviewDueCount } : {}),
+  };
 }
 export function sameMeanings(left: StudyWordEntry["meanings"], right: StudyWordEntry["meanings"]): StudyWordEntry["meanings"] {
   // Dedupe on (pos, definition); the length-prefix keeps the boundary unambiguous so no pair collides.

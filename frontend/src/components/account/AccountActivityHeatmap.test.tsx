@@ -110,9 +110,9 @@ describe('AccountActivityHeatmap data views', () => {
     }))
 
     expect(html).toContain('aria-label="活跃度视图"')
-    expect(html).toContain('>Daily</button>')
-    expect(html).toContain('>Weekly</button>')
-    expect(html).toContain('>Cumulative</button>')
+    expect(html).toContain('>按日</button>')
+    expect(html).toContain('>按周</button>')
+    expect(html).toContain('>累计</button>')
     expect(html).toContain('aria-label="活跃度时间范围"')
     expect(html).toContain('aria-label="自定义时间范围"')
     expect(html).toContain('aria-expanded="false"')

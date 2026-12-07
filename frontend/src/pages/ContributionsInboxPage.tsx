@@ -72,11 +72,11 @@ export function ContributionsInboxPage() {
   }
 
   return (
-    <main className="collab-inbox-page">
+    <section className="collab-inbox-page" aria-labelledby="collab-inbox-title">
       <header className="collab-inbox-hero">
         <div>
           <p className="marginal">Collaborative wordbooks</p>
-          <h1>协作收件箱</h1>
+          <h1 id="collab-inbox-title">协作收件箱</h1>
           <p>审核社区提出的词条变化，或跟踪自己提交的改进建议。</p>
         </div>
         <strong><span>{openCount}</span> 条待处理</strong>
@@ -111,7 +111,7 @@ export function ContributionsInboxPage() {
         ))}
       </section>
       {nextCursor && <div className="collab-load-more"><Button variant="secondary" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? '正在加载…' : '加载更多'}</Button></div>}
-    </main>
+    </section>
   )
 }
 

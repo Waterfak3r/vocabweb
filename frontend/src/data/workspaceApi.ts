@@ -235,6 +235,7 @@ export type MyWordbook = {
   wordCount: number
   progress: WordbookProgress
   reviewSchedule: ReviewSchedule
+  reviewDueCount?: number
   /** Absent only until an older browser's local settings have been seeded remotely. */
   studyPreferences?: WordbookStudyPreferences
 }
@@ -256,7 +257,7 @@ export type StudyDashboard = {
     review: { target: number; completed: number }
     dictation: { target: number; completed: number }
   }
-  recentActivity: Array<{ id: string; kind: 'new' | 'flashcard' | 'dictation' | 'mark'; wordbookId: string; word: string; occurredAt: string; verdict?: LearningVerdict; correct?: boolean; level?: WordLevel; levelAfter?: WordLevel }>
+  recentActivity: Array<{ id: string; kind: 'new' | 'flashcard' | 'dictation' | 'mark'; wordbookId: string; word: string; occurredAt: string; verdict?: LearningVerdict; correct?: boolean; level?: WordLevel; levelAfter?: WordLevel; pos?: string; definition?: string }>
   calendar: Array<{ date: string; count: number; active: boolean }>
   week: { newCount: number; reviewCount: number; dictationCount: number; total: number }
   streakDays: number
@@ -581,6 +582,7 @@ function parseMyWordbook(value: unknown): MyWordbook | null {
     || (value.sourceCatalogId !== undefined && !isText(value.sourceCatalogId))
     || (value.sourceRevisionId !== undefined && !isText(value.sourceRevisionId))
     || (value.category !== undefined && !isText(value.category))
+    || (value.reviewDueCount !== undefined && !isCount(value.reviewDueCount))
   ) return null
   if (!reviewSchedule || (value.studyPreferences !== undefined && !studyPreferences)) return null
   return {
@@ -595,6 +597,7 @@ function parseMyWordbook(value: unknown): MyWordbook | null {
     wordCount: value.wordCount,
     progress,
     reviewSchedule,
+    ...(value.reviewDueCount !== undefined ? { reviewDueCount: value.reviewDueCount } : {}),
     ...(studyPreferences ? { studyPreferences } : {}),
   }
 }
@@ -1076,7 +1079,21 @@ export function parseStudyDashboard(value: unknown): StudyDashboard | null {
     if (entry.correct !== undefined && typeof entry.correct !== 'boolean') return null
     if (entry.level !== undefined && !isWordLevel(entry.level)) return null
     if (entry.levelAfter !== undefined && !isWordLevel(entry.levelAfter)) return null
-    return { id: entry.id, kind: entry.kind, wordbookId: entry.wordbookId, word: entry.word, occurredAt: entry.occurredAt, verdict: entry.verdict, correct: entry.correct, level: entry.level, levelAfter: entry.levelAfter }
+    if (entry.pos !== undefined && !isText(entry.pos)) return null
+    if (entry.definition !== undefined && !isText(entry.definition)) return null
+    return {
+      id: entry.id,
+      kind: entry.kind,
+      wordbookId: entry.wordbookId,
+      word: entry.word,
+      occurredAt: entry.occurredAt,
+      verdict: entry.verdict,
+      correct: entry.correct,
+      level: entry.level,
+      levelAfter: entry.levelAfter,
+      ...(entry.pos !== undefined ? { pos: entry.pos } : {}),
+      ...(entry.definition !== undefined ? { definition: entry.definition } : {}),
+    }
   })
   const calendar = value.calendar.map((entry) => isRecord(entry) && isText(entry.date) && isCount(entry.count) && typeof entry.active === 'boolean' ? { date: entry.date, count: entry.count, active: entry.active } : null)
   if (recentActivity.some((entry) => entry === null) || calendar.some((entry) => entry === null)) return null

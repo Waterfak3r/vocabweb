@@ -47,8 +47,17 @@ export function useModalDialog<T extends HTMLElement>({ open, onClose, canClose 
         : null
     )
 
-    const previousOverflow = document.body.style.overflow
+    const previousBodyOverflow = document.body.style.overflow
+    const previousBodyPaddingRight = document.body.style.paddingRight
+    const previousHtmlOverflow = document.documentElement.style.overflow
+    const previousHtmlScrollbarGutter = document.documentElement.style.scrollbarGutter
+    const scrollbarWidth = Math.max(0, window.innerWidth - document.documentElement.clientWidth)
+    document.documentElement.style.scrollbarGutter = 'auto'
+    document.documentElement.style.overflow = 'hidden'
     document.body.style.overflow = 'hidden'
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${scrollbarWidth}px`
+    }
     const focusFrame = window.requestAnimationFrame(() => {
       const initial = dialog.querySelector<HTMLElement>('[data-modal-autofocus]')
         ?? focusableElements(dialog)[0]
@@ -90,7 +99,10 @@ export function useModalDialog<T extends HTMLElement>({ open, onClose, canClose 
     return () => {
       window.cancelAnimationFrame(focusFrame)
       document.removeEventListener('keydown', handleKeyDown)
-      document.body.style.overflow = previousOverflow
+      document.body.style.overflow = previousBodyOverflow
+      document.body.style.paddingRight = previousBodyPaddingRight
+      document.documentElement.style.overflow = previousHtmlOverflow
+      document.documentElement.style.scrollbarGutter = previousHtmlScrollbarGutter
       const returnFocus = returnFocusRef.current
       window.requestAnimationFrame(() => {
         if (returnFocus?.isConnected) returnFocus.focus()
