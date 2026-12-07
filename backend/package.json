@@ -13,7 +13,9 @@
     "backup:dev": "tsx src/backup-cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/**/*.test.ts test/**/*.test.mjs",
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json",
+    "fsrs:migrate": "node scripts/fsrs-migrate.mjs",
+    "fsrs:check": "node scripts/fsrs-migration-check.mjs"
   },
   "dependencies": {
     "better-sqlite3": "^12.4.1",
