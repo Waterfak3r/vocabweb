@@ -1,3 +1,5 @@
+import '../styles/marketplace.css'
+import '../styles/collaboration.css'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { ContributorAvatars } from '../components/account/ContributorAvatars'

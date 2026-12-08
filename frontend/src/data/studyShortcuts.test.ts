@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_STUDY_SHORTCUTS,
   normalizeShortcutKey,
@@ -52,5 +52,19 @@ describe('study shortcuts', () => {
       unknown: 'q', vague: 'r', pronounce: 'enter', known: 'e', flip: ' ', dictationPronounce: 'tab',
     }
     expect(normalizeStudyShortcuts(legacy)).toEqual({ ...legacy, mastered: 'f' })
+  })
+
+  it('falls back safely when accessing window.localStorage throws SecurityError', () => {
+    const blockedWindow = {}
+    Object.defineProperty(blockedWindow, 'localStorage', {
+      get() { throw new DOMException('Blocked', 'SecurityError') },
+    })
+    vi.stubGlobal('window', blockedWindow)
+    try {
+      expect(readStudyShortcuts()).toEqual(DEFAULT_STUDY_SHORTCUTS)
+      expect(writeStudyShortcuts(DEFAULT_STUDY_SHORTCUTS)).toEqual(DEFAULT_STUDY_SHORTCUTS)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

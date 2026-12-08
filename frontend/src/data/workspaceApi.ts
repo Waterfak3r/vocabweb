@@ -22,6 +22,7 @@ import type {
   StudyExerciseType,
   WordbookStudyPreferences,
 } from './studyPreferences'
+import { effectiveExerciseTypes } from './studyPreferences'
 import type { PronunciationPreferences } from './pronunciationPreferences'
 import { invalidateMarketplaceCatalogCache } from './marketplaceCatalogCache'
 import { notifyImportDraftsChanged } from './importDraftStatus'
@@ -112,6 +113,8 @@ export type MyWordbookWord = WordbookItem & {
   reviewIntervalDays?: number
   nextReviewAt?: string
   recognitionStreak?: RecognitionStreak
+  /** Marked as known (标熟): kept out of automatic review until restored. */
+  suspended?: boolean
 }
 export type LearningQueueItem = MyWordbookWord & {
   status: WordStatus
@@ -235,6 +238,7 @@ export type MyWordbook = {
   wordCount: number
   progress: WordbookProgress
   reviewSchedule: ReviewSchedule
+  reviewDueCount?: number
   /** Absent only until an older browser's local settings have been seeded remotely. */
   studyPreferences?: WordbookStudyPreferences
 }
@@ -242,6 +246,8 @@ export type MyWordbook = {
 export type SyncedStudySettings = {
   shortcuts: StudyShortcutPreferences
   pronunciation: PronunciationPreferences
+  /** IANA zone whose 04:00 starts the learning day; absent until a browser reports it. */
+  timeZone?: string
   updatedAt: string
 }
 
@@ -256,7 +262,7 @@ export type StudyDashboard = {
     review: { target: number; completed: number }
     dictation: { target: number; completed: number }
   }
-  recentActivity: Array<{ id: string; kind: 'new' | 'flashcard' | 'dictation' | 'mark'; wordbookId: string; word: string; occurredAt: string; verdict?: LearningVerdict; correct?: boolean; level?: WordLevel; levelAfter?: WordLevel }>
+  recentActivity: Array<{ id: string; kind: 'new' | 'flashcard' | 'dictation' | 'mark'; wordbookId: string; word: string; occurredAt: string; verdict?: LearningVerdict; correct?: boolean; level?: WordLevel; levelAfter?: WordLevel; pos?: string; definition?: string }>
   calendar: Array<{ date: string; count: number; active: boolean }>
   week: { newCount: number; reviewCount: number; dictationCount: number; total: number }
   streakDays: number
@@ -330,6 +336,25 @@ export type StudyRoundView = {
   completedAt?: string
   /** Derived for transport only; completed rounds have no current word. */
   currentWord: LearningQueueItem | null
+  /** When the current word would be due again for each self-rating answer. */
+  preview?: StudyReviewPreview
+  canUndo: boolean
+  /** Words missed or answered fuzzily in this round. */
+  mistakes: StudyRoundMistake[]
+}
+export type StudyReviewPreview = {
+  unknown?: string
+  vague?: string
+  know?: string
+  /** Already rated today: answering only finishes the card in this round. */
+  alreadyRatedToday: boolean
+}
+export type StudyRoundMistake = {
+  wordId: string
+  word: string
+  pos?: string
+  definition?: string
+  verdict: 'unknown' | 'vague'
 }
 export type StudyChoiceOption = {
   wordId: string
@@ -410,7 +435,7 @@ export type UpdateWordInput = {
   refresh?: boolean
 }
 
-export type BatchWordAction = 'refresh-meanings' | 'delete' | 'mark-mastered'
+export type BatchWordAction = 'refresh-meanings' | 'delete' | 'mark-mastered' | 'restore-review'
 export type BatchWordResult = {
   action: BatchWordAction
   succeededIds: string[]
@@ -486,14 +511,19 @@ function parseFlashcardPreferences(value: unknown): FlashcardDisplayPreferences 
   const display = parseDisplayPreferences(value)
   if (!display || !isRecord(value)) return null
   const source = value.exerciseTypes === undefined
-    ? ['self-rating', 'meaning-choice']
+    ? ['self-rating']
     : value.exerciseTypes
   if (!Array.isArray(source) || source.length < 1 || source.length > 2) return null
   const exerciseTypes = source.filter(
     (entry): entry is StudyExerciseType => entry === 'self-rating' || entry === 'meaning-choice',
   )
   if (exerciseTypes.length !== source.length || new Set(exerciseTypes).size !== exerciseTypes.length) return null
-  return { ...display, exerciseTypes }
+  const customized = value.exerciseTypesCustomized === true
+  return {
+    ...display,
+    exerciseTypes: effectiveExerciseTypes(exerciseTypes, customized),
+    ...(customized ? { exerciseTypesCustomized: true } : {}),
+  }
 }
 
 function parseWordbookStudyPreferences(value: unknown): WordbookStudyPreferences | null {
@@ -502,6 +532,8 @@ function parseWordbookStudyPreferences(value: unknown): WordbookStudyPreferences
   const newWords = count(value.plan.newWords)
   const dictationCount = count(value.plan.dictation)
   const backlogReviews = value.plan.backlogReviews === undefined ? 50 : count(value.plan.backlogReviews)
+  const groupSize = value.plan.groupSize === undefined ? undefined : count(value.plan.groupSize)
+  const requiredStreak = isRecord(value.modes.dictation) ? value.modes.dictation.requiredStreak : undefined
   const newMode = parseFlashcardPreferences(value.modes.new)
   const review = parseFlashcardPreferences(value.modes.review)
   const dictationBase = parseDisplayPreferences(value.modes.dictation)
@@ -517,15 +549,18 @@ function parseWordbookStudyPreferences(value: unknown): WordbookStudyPreferences
     || typeof dictationSource.underlineMistakes !== 'boolean'
     || typeof dictationSource.showMeaning !== 'boolean'
     || typeof dictationSource.showCharacterMask !== 'boolean'
+    || groupSize === null
+    || (requiredStreak !== undefined && requiredStreak !== 1 && requiredStreak !== 2 && requiredStreak !== 3)
   ) return null
   const dictation: DictationDisplayPreferences = {
     ...dictationBase,
     underlineMistakes: dictationSource.underlineMistakes,
     showMeaning: dictationSource.showMeaning,
     showCharacterMask: dictationSource.showCharacterMask,
+    ...(requiredStreak !== undefined ? { requiredStreak } : {}),
   }
   return {
-    plan: { newWords, dictation: dictationCount, backlogReviews },
+    plan: { newWords, dictation: dictationCount, backlogReviews, ...(groupSize !== undefined ? { groupSize } : {}) },
     modes: { new: newMode, review, dictation },
   }
 }
@@ -557,7 +592,12 @@ function parseSyncedStudySettings(value: unknown): SyncedStudySettings | null {
   const shortcuts = parseStudyShortcuts(value.shortcuts)
   const accent = value.pronunciation.accent
   if (!shortcuts || (accent !== 'gb' && accent !== 'us')) return null
-  return { shortcuts, pronunciation: { accent }, updatedAt: value.updatedAt }
+  return {
+    shortcuts,
+    pronunciation: { accent },
+    ...(isText(value.timeZone) ? { timeZone: value.timeZone } : {}),
+    updatedAt: value.updatedAt,
+  }
 }
 
 function parseStudySettingsSnapshot(value: unknown): StudySettingsSnapshot | null {
@@ -581,6 +621,7 @@ function parseMyWordbook(value: unknown): MyWordbook | null {
     || (value.sourceCatalogId !== undefined && !isText(value.sourceCatalogId))
     || (value.sourceRevisionId !== undefined && !isText(value.sourceRevisionId))
     || (value.category !== undefined && !isText(value.category))
+    || (value.reviewDueCount !== undefined && !isCount(value.reviewDueCount))
   ) return null
   if (!reviewSchedule || (value.studyPreferences !== undefined && !studyPreferences)) return null
   return {
@@ -595,6 +636,7 @@ function parseMyWordbook(value: unknown): MyWordbook | null {
     wordCount: value.wordCount,
     progress,
     reviewSchedule,
+    ...(value.reviewDueCount !== undefined ? { reviewDueCount: value.reviewDueCount } : {}),
     ...(studyPreferences ? { studyPreferences } : {}),
   }
 }
@@ -1010,6 +1052,7 @@ function parseWord(value: unknown): MyWordbookWord | null {
     reviewIntervalDays: value.reviewIntervalDays,
     nextReviewAt: value.nextReviewAt,
     recognitionStreak: value.recognitionStreak as RecognitionStreak | undefined,
+    ...(value.suspended === true ? { suspended: true } : {}),
   }
 }
 
@@ -1076,7 +1119,21 @@ export function parseStudyDashboard(value: unknown): StudyDashboard | null {
     if (entry.correct !== undefined && typeof entry.correct !== 'boolean') return null
     if (entry.level !== undefined && !isWordLevel(entry.level)) return null
     if (entry.levelAfter !== undefined && !isWordLevel(entry.levelAfter)) return null
-    return { id: entry.id, kind: entry.kind, wordbookId: entry.wordbookId, word: entry.word, occurredAt: entry.occurredAt, verdict: entry.verdict, correct: entry.correct, level: entry.level, levelAfter: entry.levelAfter }
+    if (entry.pos !== undefined && !isText(entry.pos)) return null
+    if (entry.definition !== undefined && !isText(entry.definition)) return null
+    return {
+      id: entry.id,
+      kind: entry.kind,
+      wordbookId: entry.wordbookId,
+      word: entry.word,
+      occurredAt: entry.occurredAt,
+      verdict: entry.verdict,
+      correct: entry.correct,
+      level: entry.level,
+      levelAfter: entry.levelAfter,
+      ...(entry.pos !== undefined ? { pos: entry.pos } : {}),
+      ...(entry.definition !== undefined ? { definition: entry.definition } : {}),
+    }
   })
   const calendar = value.calendar.map((entry) => isRecord(entry) && isText(entry.date) && isCount(entry.count) && typeof entry.active === 'boolean' ? { date: entry.date, count: entry.count, active: entry.active } : null)
   if (recentActivity.some((entry) => entry === null) || calendar.some((entry) => entry === null)) return null
@@ -1218,6 +1275,32 @@ function parseStudyRoundTask(value: unknown): StudyRoundTask | null {
   return { id: value.id, wordId: value.wordId, exercise: value.exercise }
 }
 
+function parseStudyReviewPreview(value: unknown): StudyReviewPreview | undefined {
+  if (!isRecord(value) || typeof value.alreadyRatedToday !== 'boolean') return undefined
+  const instant = (entry: unknown) => (isText(entry) && Number.isFinite(Date.parse(entry)) ? entry : undefined)
+  return {
+    unknown: instant(value.unknown),
+    vague: instant(value.vague),
+    know: instant(value.know),
+    alreadyRatedToday: value.alreadyRatedToday,
+  }
+}
+
+function parseStudyRoundMistakes(value: unknown): StudyRoundMistake[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry): StudyRoundMistake[] => {
+    if (!isRecord(entry) || !isText(entry.wordId) || !isText(entry.word)) return []
+    if (entry.verdict !== 'unknown' && entry.verdict !== 'vague') return []
+    return [{
+      wordId: entry.wordId,
+      word: entry.word,
+      ...(isText(entry.pos) ? { pos: entry.pos } : {}),
+      ...(isText(entry.definition) ? { definition: entry.definition } : {}),
+      verdict: entry.verdict,
+    }]
+  })
+}
+
 function parseStudyRound(value: unknown): StudyRoundView | null {
   if (
     !isRecord(value)
@@ -1287,6 +1370,9 @@ function parseStudyRound(value: unknown): StudyRoundView | null {
     expiresAt: value.expiresAt,
     completedAt: value.completedAt,
     currentWord,
+    preview: parseStudyReviewPreview(value.preview),
+    canUndo: value.canUndo === true,
+    mistakes: parseStudyRoundMistakes(value.mistakes),
   }
 }
 
@@ -1539,7 +1625,7 @@ export class WorkspaceApi {
     })
   }
   getStudySettings() { return this.json('api/my/study-settings', {}, parseStudySettingsSnapshot) }
-  updateStudySettings(input: { shortcuts?: StudyShortcutPreferences; pronunciation?: PronunciationPreferences }) {
+  updateStudySettings(input: { shortcuts?: StudyShortcutPreferences; pronunciation?: PronunciationPreferences; timeZone?: string }) {
     return this.json('api/my/study-settings', { method: 'PATCH', body: JSON.stringify(input) }, parseSyncedStudySettings)
   }
   listMyWordbooks(trash = false) { const url = new URL('api/my/wordbooks', this.baseUrl); if (trash) url.searchParams.set('view', 'trash'); return this.list(url, parseMyWordbook, 'wordbook list') }
@@ -1603,6 +1689,13 @@ export class WorkspaceApi {
   rotateStudyRound(id: string, revision: number) {
     return this.json(
       `api/study/rounds/${encodeURIComponent(id)}/rotate`,
+      { method: 'POST', body: JSON.stringify({ revision }) },
+      parseStudyRound,
+    )
+  }
+  undoStudyRound(id: string, revision: number) {
+    return this.json(
+      `api/study/rounds/${encodeURIComponent(id)}/undo`,
       { method: 'POST', body: JSON.stringify({ revision }) },
       parseStudyRound,
     )

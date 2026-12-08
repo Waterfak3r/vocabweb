@@ -53,6 +53,8 @@ WORKDIR /app
 COPY --from=backend-build /app/backend/dist ./backend/dist
 COPY --from=backend-build /app/backend/node_modules ./backend/node_modules
 COPY --from=backend-build /app/backend/package.json ./backend/package.json
+# Read-only FSRS projection report and offline migration rehearsal (see docs/database.md).
+COPY --from=backend-build /app/backend/scripts/fsrs-migrate.mjs /app/backend/scripts/fsrs-migration-check.mjs ./backend/scripts/
 COPY --from=frontend-build /app/frontend/dist ./frontend/dist
 COPY resources/ ./resources/
 COPY --from=backend-build /app/resources/dictionaries/generated ./resources/dictionaries/generated

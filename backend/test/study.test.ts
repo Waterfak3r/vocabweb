@@ -422,8 +422,8 @@ test("wordbook and learning-experience settings persist across account devices",
     const preferences = {
       plan: { newWords: 36, dictation: 18, backlogReviews: 40 },
       modes: {
-        new: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["self-rating", "meaning-choice"] },
-        review: { meaningPreference: "en", showExamples: false, showPhonetic: true, autoPlayAudio: true, exerciseTypes: ["self-rating", "meaning-choice"] },
+        new: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["self-rating", "meaning-choice"], exerciseTypesCustomized: true },
+        review: { meaningPreference: "en", showExamples: false, showPhonetic: true, autoPlayAudio: true, exerciseTypes: ["self-rating", "meaning-choice"], exerciseTypesCustomized: true },
         dictation: {
           meaningPreference: "zh",
           showExamples: true,
@@ -560,9 +560,9 @@ test("study events drive queues and the selected-wordbook dashboard", async () =
     assert.equal(dictation.status, 201);
     const dashboard = await fetch(`${app.baseUrl}/api/study/dashboard/${book.id}`, { headers: accountHeaders });
     const data = await dashboard.json() as { wordbook: { progress: { mastered: number; learning: number; levels: { l1: number } } }; todayPlan: { review: { completed: number }; dictation: { completed: number } }; recentActivity: unknown[]; calendar: unknown[] };
-    // A single flashcard "know" reaches 初识 (L1); a failed dictation floors the other word at L1 too.
-    assert.equal(data.wordbook.progress.learning, 2);
-    assert.equal(data.wordbook.progress.levels.l1, 2);
+    // A single flashcard "know" enters memory at L1; a failed dictation of an unlearned word changes nothing.
+    assert.equal(data.wordbook.progress.learning, 1);
+    assert.equal(data.wordbook.progress.levels.l1, 1);
     assert.equal(data.wordbook.progress.mastered, 0);
     assert.equal(data.todayPlan.review.completed, 0);
     assert.equal(data.todayPlan.dictation.completed, 0);
@@ -1452,7 +1452,7 @@ test("a new-session verdict round-trips into stored events and dashboard recent 
   } finally { await app.close(); }
 });
 
-test("word level follows the proficiency ladder over HTTP", async () => {
+test("word level follows FSRS memory over HTTP", async () => {
   const app = await server();
   try {
     const make = async (title: string) => {
@@ -1462,8 +1462,8 @@ test("word level follows the proficiency ladder over HTTP", async () => {
       return { id: book.id, wordId: words[0]!.id, initialStatus: words[0]!.status, initialLevel: words[0]!.level };
     };
     const wordOf = async (bookId: string) => {
-      const word = ((await (await fetch(`${app.baseUrl}/api/my/wordbooks/${bookId}/words`, { headers })).json()) as Array<{ status: string; level: number }>)[0]!;
-      return { status: word.status, level: word.level };
+      const word = ((await (await fetch(`${app.baseUrl}/api/my/wordbooks/${bookId}/words`, { headers })).json()) as Array<{ status: string; level: number; suspended?: boolean }>)[0]!;
+      return { status: word.status, level: word.level, ...(word.suspended ? { suspended: true } : {}) };
     };
     const record = (bookId: string, body: Record<string, unknown>) => fetch(`${app.baseUrl}/api/study/events`, { method: "POST", headers, body: JSON.stringify({ wordbookId: bookId, ...body }) });
 
@@ -1472,7 +1472,7 @@ test("word level follows the proficiency ladder over HTTP", async () => {
     assert.equal(fresh.initialStatus, "new");
     assert.equal(fresh.initialLevel, 0);
 
-    // An honest first-pass "know" enters L1 immediately; misses stay in L0 for another attempt.
+    // A miss leaves a new word at L0; the eventual pass the same day enters memory at L1.
     const known = await make("一次认识");
     await record(known.id, { kind: "new", wordId: known.wordId, verdict: "unknown" });
     assert.deepEqual(await wordOf(known.id), { status: "new", level: 0 });
@@ -1484,50 +1484,40 @@ test("word level follows the proficiency ladder over HTTP", async () => {
     await record(legacy.id, { kind: "new", wordId: legacy.wordId });
     assert.deepEqual(await wordOf(legacy.id), { status: "learning", level: 1 });
 
-    // Flashcards climb one rung per 掌握 but can never pass L2 熟悉.
-    const cards = await make("单词卡封顶");
+    // Only the first rating of a learning day moves memory: repeating a card the same day is free.
+    const cards = await make("同日重复");
     await record(cards.id, { kind: "new", wordId: cards.wordId, verdict: "know" });
     await record(cards.id, { kind: "flashcard", wordId: cards.wordId, verdict: "know" });
-    assert.deepEqual(await wordOf(cards.id), { status: "review", level: 2 });
-    await record(cards.id, { kind: "flashcard", wordId: cards.wordId, verdict: "know" });
-    assert.deepEqual(await wordOf(cards.id), { status: "review", level: 2 });
-
-    // A correct dictation is the only way to L3 掌握; failures step one rung down with an L1 floor.
     await record(cards.id, { kind: "dictation", wordId: cards.wordId, correct: true });
-    assert.deepEqual(await wordOf(cards.id), { status: "mastered", level: 3 });
-    // A same-day second correct dictation does NOT reach L4 — the seven-day checkpoint is not due.
-    await record(cards.id, { kind: "dictation", wordId: cards.wordId, correct: true });
-    assert.deepEqual(await wordOf(cards.id), { status: "mastered", level: 3 });
-    await record(cards.id, { kind: "flashcard", wordId: cards.wordId, verdict: "unknown" });
-    assert.deepEqual(await wordOf(cards.id), { status: "review", level: 2 });
-    await record(cards.id, { kind: "dictation", wordId: cards.wordId, correct: false });
-    await record(cards.id, { kind: "dictation", wordId: cards.wordId, correct: false });
     assert.deepEqual(await wordOf(cards.id), { status: "learning", level: 1 });
 
-    // 标熟 jumps straight to the marked rung.
+    // 标熟 leaves automatic review and shows as L4.
     const marked = await make("直接标熟");
     await record(marked.id, { kind: "mark", wordId: marked.wordId, level: 4 });
-    assert.deepEqual(await wordOf(marked.id), { status: "mastered", level: 4 });
+    assert.deepEqual(await wordOf(marked.id), { status: "mastered", level: 4, suspended: true });
+    const restored = await fetch(`${app.baseUrl}/api/my/wordbooks/${marked.id}/words/batch`, { method: "POST", headers, body: JSON.stringify({ action: "restore-review", wordIds: [marked.wordId] }) });
+    assert.equal(restored.status, 200);
+    // Never learned before the mark, so restoring returns it to the new-word pool.
+    assert.deepEqual(await wordOf(marked.id), { status: "new", level: 0 });
 
     // Dictation on an unstudied word never promotes (deck excludes it, but the event may exist).
     const dictationOnly = await make("未学直接听写");
     await record(dictationOnly.id, { kind: "dictation", wordId: dictationOnly.wordId, correct: true });
     assert.deepEqual(await wordOf(dictationOnly.id), { status: "new", level: 0 });
 
-    // recentActivity reports the level the word held right AFTER each event (newest first),
-    // so the dashboard's 结果 column can speak the ladder's vocabulary honestly.
+    // recentActivity reports the level the word held right AFTER each event (newest first).
     const traced = await make("结果档位");
     await record(traced.id, { kind: "new", wordId: traced.wordId, verdict: "know" });
-    await record(traced.id, { kind: "flashcard", wordId: traced.wordId, verdict: "know" });
+    await record(traced.id, { kind: "mark", wordId: traced.wordId, level: 4 });
     const dashboard = await (await fetch(`${app.baseUrl}/api/study/dashboard/${traced.id}`, { headers })).json() as { recentActivity: Array<{ kind: string; levelAfter: number }> };
     assert.deepEqual(
       dashboard.recentActivity.map((entry) => ({ kind: entry.kind, levelAfter: entry.levelAfter })),
-      [{ kind: "flashcard", levelAfter: 2 }, { kind: "new", levelAfter: 1 }],
+      [{ kind: "mark", levelAfter: 4 }, { kind: "new", levelAfter: 1 }],
     );
   } finally { await app.close(); }
 });
 
-// --- Store-level ladder tests driven by a movable clock (InMemoryStudyStore injects `now`). ---
+// --- Store-level FSRS tests driven by a movable clock (InMemoryStudyStore injects `now`). ---
 
 /** Single-word book built at the current clock; returns the book id and its only word id. */
 async function singleWordBook(store: InMemoryStudyStore, title: string, word = "resilient"): Promise<{ id: string; wordId: string }> {
@@ -1536,183 +1526,196 @@ async function singleWordBook(store: InMemoryStudyStore, title: string, word = "
   return { id: book.id, wordId };
 }
 
-test("store ladder: an L3 word promotes to L4 only once its seven-day adaptive checkpoint is due", async () => {
-  let clock = new Date("2026-01-01T00:00:00.000Z");
-  const store = new InMemoryStudyStore({ now: () => clock });
-  const book = await singleWordBook(store, "七天终审");
-  const level = async () => (await store.listWords(CLIENT, book.id))![0]!.level;
-  await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: book.wordId });
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
-  await store.recordEvent(CLIENT, { kind: "dictation", wordbookId: book.id, wordId: book.wordId, correct: true });
-  assert.equal(await level(), 3);
+async function wordState(store: InMemoryStudyStore, bookId: string) {
+  const word = (await store.listWords(CLIENT, bookId))![0]!;
+  return { level: word.level, interval: word.reviewIntervalDays, due: word.nextReviewAt };
+}
 
-  // 6 days after reaching L3: a correct dictation still stays at L3.
-  clock = new Date("2026-01-07T00:00:00.000Z");
-  await store.recordEvent(CLIENT, { kind: "dictation", wordbookId: book.id, wordId: book.wordId, correct: true });
-  assert.equal(await level(), 3);
+/** Default study time zone is Asia/Shanghai (UTC+8): learning days start at 20:00Z. */
+const SHANGHAI_DAY_START_UTC_HOUR = 20;
 
-  // 7 days after reaching L3: the correct dictation finally reaches L4.
-  clock = new Date("2026-01-08T00:00:00.000Z");
-  await store.recordEvent(CLIENT, { kind: "dictation", wordbookId: book.id, wordId: book.wordId, correct: true });
-  assert.equal(await level(), 4);
-});
-
-test("store dashboard: finalCheckDue turns on at the L3 due date and clears after L4 promotion", async () => {
-  let clock = new Date("2026-01-01T00:00:00.000Z");
-  const store = new InMemoryStudyStore({ now: () => clock });
-  const book = await singleWordBook(store, "终审待办");
-  const finalCheckDue = async () => (await store.getDashboard(CLIENT, book.id))!.finalCheckDue;
-  await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: book.wordId });
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
-  await store.recordEvent(CLIENT, { kind: "dictation", wordbookId: book.id, wordId: book.wordId, correct: true });
-  assert.equal(await finalCheckDue(), 0); // just reached L3
-
-  clock = new Date("2026-01-08T00:00:00.000Z");
-  assert.equal(await finalCheckDue(), 1); // window has now passed
-
-  await store.recordEvent(CLIENT, { kind: "dictation", wordbookId: book.id, wordId: book.wordId, correct: true }); // -> L4
-  assert.equal(await finalCheckDue(), 0); // no longer an L3 word
-});
-
-test("store dashboard: adaptive review keeps every learned level on the 1/3/7/21-day baseline", async () => {
+test("store FSRS: flashcard reviews alone carry a word to L4 and 100% progress", async () => {
   let clock = new Date("2026-01-01T09:00:00.000Z");
   const store = new InMemoryStudyStore({ now: () => clock });
-  // review.target == max(completedReview, availability); with only mark events (excluded from
-  // completed tallies), completedReview stays 0 so target reads the availability directly.
+  const book = await singleWordBook(store, "只用单词卡");
+  await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+  const levels: number[] = [(await wordState(store, book.id)).level];
+  for (let review = 0; review < 6 && levels.at(-1)! < 4; review += 1) {
+    clock = new Date(Date.parse((await wordState(store, book.id)).due!) + 3_600_000);
+    await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+    levels.push((await wordState(store, book.id)).level);
+  }
+  assert.equal(levels.at(-1), 4, `levels: ${levels.join(" → ")}`);
+  assert.ok(levels.every((level, index) => index === 0 || level >= levels[index - 1]!), "on-time recall never drops a level");
+  assert.equal((await store.getMyWordbook(CLIENT, book.id))!.progress.percent, 100);
+  // An L4 word earned by recall stays in long-term review (unlike 标熟).
+  assert.ok((await wordState(store, book.id)).due);
+});
+
+test("store FSRS: due dates fall on the 04:00 learning-day boundary and intervals cap at 365 days", async () => {
+  let clock = new Date("2026-01-01T09:00:00.000Z");
+  const store = new InMemoryStudyStore({ now: () => clock });
+  const book = await singleWordBook(store, "间隔上限");
+  await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+  for (let review = 0; review < 12; review += 1) {
+    const { due, interval } = await wordState(store, book.id);
+    assert.ok(interval <= 365, `interval ${interval} exceeds the cap`);
+    const dueAt = new Date(due!);
+    assert.equal(dueAt.getUTCHours(), SHANGHAI_DAY_START_UTC_HOUR);
+    assert.equal(dueAt.getUTCMinutes(), 0);
+    clock = new Date(dueAt.getTime() + 3_600_000);
+    await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+  }
+  assert.ok((await wordState(store, book.id)).interval >= 300, "long-run recall reaches the cap region");
+});
+
+test("store FSRS: the learning day changes at 04:00 local time, not at midnight", async () => {
+  let clock = new Date("2026-01-01T09:00:00.000Z");
+  const store = new InMemoryStudyStore({ now: () => clock });
+  const book = await singleWordBook(store, "凌晨四点换日");
+  await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+  const first = await wordState(store, book.id);
+  // 03:30 Shanghai on Jan 2 is still learning day Jan 1: a second rating does nothing.
+  clock = new Date("2026-01-01T19:30:00.000Z");
+  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "unknown" });
+  assert.deepEqual(await wordState(store, book.id), first);
+  // 04:30 Shanghai is a new learning day: the miss now counts.
+  clock = new Date("2026-01-01T20:30:00.000Z");
+  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "unknown" });
+  const after = await wordState(store, book.id);
+  assert.notDeepEqual(after, first);
+  assert.equal(after.due, "2026-01-02T20:00:00.000Z");
+});
+
+test("store FSRS: the user's time zone moves the learning-day boundary", async () => {
+  const clock = new Date("2026-01-01T15:00:00.000Z");
+  const store = new InMemoryStudyStore({ now: () => clock });
+  const book = await singleWordBook(store, "用户时区");
+  await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+  assert.equal(new Date((await wordState(store, book.id)).due!).getUTCHours(), SHANGHAI_DAY_START_UTC_HOUR);
+  const settings = await store.updateStudySettings(CLIENT, { timeZone: "America/New_York" });
+  assert.equal(settings.timeZone, "America/New_York");
+  // 04:00 in New York (UTC-5 in January) is 09:00Z.
+  assert.equal(new Date((await wordState(store, book.id)).due!).getUTCHours(), 9);
+});
+
+test("store FSRS: repeated misses in one round record a single lapse", async () => {
+  const run = async (verdicts: Array<"know" | "unknown">) => {
+    let clock = new Date("2026-01-01T09:00:00.000Z");
+    const store = new InMemoryStudyStore({ now: () => clock });
+    const book = await singleWordBook(store, "一轮一次遗忘");
+    await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+    clock = new Date(Date.parse((await wordState(store, book.id)).due!) + 3_600_000);
+    for (const verdict of verdicts) {
+      await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict });
+    }
+    return await wordState(store, book.id);
+  };
+  const once = await run(["unknown"]);
+  assert.deepEqual(await run(["unknown", "unknown", "unknown", "know"]), once);
+  assert.equal(once.interval, 1);
+});
+
+test("store FSRS: reviewing early updates memory instead of being ignored", async () => {
+  let clock = new Date("2026-01-01T09:00:00.000Z");
+  const store = new InMemoryStudyStore({ now: () => clock });
+  const book = await singleWordBook(store, "提前复习");
+  await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+  clock = new Date(Date.parse((await wordState(store, book.id)).due!) + 3_600_000);
+  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+  const scheduled = await wordState(store, book.id);
+  assert.ok(scheduled.interval >= 5);
+  // Two learning days later, well before the due date.
+  clock = new Date(clock.getTime() + 2 * 86_400_000);
+  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+  const early = await wordState(store, book.id);
+  assert.notEqual(early.due, scheduled.due);
+  assert.ok(Date.parse(early.due!) > clock.getTime());
+  // An early miss counts too: the word comes back within a couple of days.
+  clock = new Date(clock.getTime() + 86_400_000);
+  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "unknown" });
+  assert.ok((await wordState(store, book.id)).interval <= 2);
+});
+
+test("store FSRS: legacy manual levels keep their level and the old 1/3/7-day checkpoints; L4 marks leave review", async () => {
+  let clock = new Date("2026-01-01T09:00:00.000Z");
+  const store = new InMemoryStudyStore({ now: () => clock });
+  // review.target == max(completedReview, availability); mark events are not completed reviews.
   const reviewAvailable = async (id: string) => (await store.getDashboard(CLIENT, id))!.todayPlan.review.target;
-
-  const l1 = await singleWordBook(store, "L1隔一天", "resilient");
-  await store.recordEvent(CLIENT, { kind: "mark", wordbookId: l1.id, wordId: l1.wordId, level: 1 });
-  const l2 = await singleWordBook(store, "L2隔三天", "empirical");
-  await store.recordEvent(CLIENT, { kind: "mark", wordbookId: l2.id, wordId: l2.wordId, level: 2 });
-  const l3 = await singleWordBook(store, "L3隔七天", "coherent");
-  await store.recordEvent(CLIENT, { kind: "mark", wordbookId: l3.id, wordId: l3.wordId, level: 3 });
-  const l4 = await singleWordBook(store, "L4长期回访", "pragmatic");
-  await store.recordEvent(CLIENT, { kind: "mark", wordbookId: l4.id, wordId: l4.wordId, level: 4 });
-
-  // Same instant as the baseline schedule was created: nothing is due.
-  assert.equal(await reviewAvailable(l1.id), 0);
-  assert.equal(await reviewAvailable(l2.id), 0);
-  assert.equal(await reviewAvailable(l3.id), 0);
-  assert.equal(await reviewAvailable(l4.id), 0);
+  const books: Array<{ id: string; wordId: string }> = [];
+  for (const [index, word] of ["resilient", "empirical", "coherent", "pragmatic"].entries()) {
+    const book = await singleWordBook(store, `L${index + 1}`, word);
+    await store.recordEvent(CLIENT, { kind: "mark", wordbookId: book.id, wordId: book.wordId, level: (index + 1) as 1 | 2 | 3 | 4 });
+    books.push(book);
+  }
+  const [l1, l2, l3, l4] = books as [typeof books[0], typeof books[0], typeof books[0], typeof books[0]];
+  assert.deepEqual(await Promise.all(books.map(async (book) => (await wordState(store, book.id)).level)), [1, 2, 3, 4]);
+  assert.deepEqual(await Promise.all(books.map((book) => reviewAvailable(book.id))), [0, 0, 0, 0]);
+  assert.equal((await wordState(store, l1.id)).due, "2026-01-01T20:00:00.000Z");
+  assert.equal((await wordState(store, l2.id)).due, "2026-01-03T20:00:00.000Z");
+  assert.equal((await wordState(store, l3.id)).due, "2026-01-07T20:00:00.000Z");
+  assert.equal((await wordState(store, l4.id)).due, undefined);
 
   clock = new Date("2026-01-02T09:00:00.000Z");
   assert.equal(await reviewAvailable(l1.id), 1);
   assert.equal(await reviewAvailable(l2.id), 0);
-
-  clock = new Date("2026-01-04T09:00:00.000Z");
-  assert.equal(await reviewAvailable(l2.id), 1);
-  assert.equal(await reviewAvailable(l3.id), 0);
-
   clock = new Date("2026-01-08T09:00:00.000Z");
   assert.equal(await reviewAvailable(l3.id), 1);
+  clock = new Date("2027-01-08T09:00:00.000Z");
   assert.equal(await reviewAvailable(l4.id), 0);
-
-  clock = new Date("2026-01-22T09:00:00.000Z");
-  assert.equal(await reviewAvailable(l4.id), 1);
 });
 
-test("store adaptive review grows on due recall, preserves early due dates, and contracts after a lapse", async () => {
-  let clock = new Date("2026-01-01T09:00:00.000Z");
-  const store = new InMemoryStudyStore({ now: () => clock });
-  const book = await singleWordBook(store, "自适应间隔");
-  const state = async () => {
-    const word = (await store.listWords(CLIENT, book.id))![0]!;
-    return { level: word.level, interval: word.reviewIntervalDays, due: word.nextReviewAt };
-  };
-
-  await store.recordEvent(CLIENT, { kind: "mark", wordbookId: book.id, wordId: book.wordId, level: 1 });
-  assert.deepEqual(await state(), { level: 1, interval: 1, due: "2026-01-02T09:00:00.000Z" });
-
-  // An on-time success advances to L2 and establishes its three-day baseline.
-  clock = new Date("2026-01-02T09:00:00.000Z");
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
-  assert.deepEqual(await state(), { level: 2, interval: 3, due: "2026-01-05T09:00:00.000Z" });
-
-  // Voluntary early practice reinforces without pushing the scheduled checkpoint away.
-  clock = new Date("2026-01-04T09:00:00.000Z");
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
-  assert.deepEqual(await state(), { level: 2, interval: 3, due: "2026-01-05T09:00:00.000Z" });
-
-  // A due success expands three days to seven.
-  clock = new Date("2026-01-05T09:00:00.000Z");
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
-  assert.deepEqual(await state(), { level: 2, interval: 7, due: "2026-01-12T09:00:00.000Z" });
-
-  // A lapse contracts to tomorrow. Passing the re-queued card in the same session must not erase it.
-  clock = new Date("2026-01-12T09:00:00.000Z");
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "unknown" });
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
-  assert.deepEqual(await state(), { level: 2, interval: 1, due: "2026-01-13T09:00:00.000Z" });
-
-  // Recovery grows cautiously rather than jumping straight back to the pre-lapse interval.
-  clock = new Date("2026-01-13T09:00:00.000Z");
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
-  assert.deepEqual(await state(), { level: 2, interval: 2, due: "2026-01-15T09:00:00.000Z" });
-
-  // Manual L4 still receives a long-term checkpoint and a successful due recall expands it.
-  await store.recordEvent(CLIENT, { kind: "mark", wordbookId: book.id, wordId: book.wordId, level: 4 });
-  assert.deepEqual(await state(), { level: 4, interval: 21, due: "2026-02-03T09:00:00.000Z" });
-  clock = new Date("2026-02-03T09:00:00.000Z");
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
-  assert.deepEqual(await state(), { level: 4, interval: 49, due: "2026-03-24T09:00:00.000Z" });
-});
-
-test("store adaptive review follows each wordbook's custom intervals and maximum", async () => {
-  let clock = new Date("2026-01-01T09:00:00.000Z");
+test("store FSRS: a wordbook's legacy schedule only seeds manual level marks", async () => {
+  const clock = new Date("2026-01-01T09:00:00.000Z");
   const store = new InMemoryStudyStore({ now: () => clock });
   const book = await singleWordBook(store, "自定义曲线");
-  const schedule = {
-    learningDays: 2,
-    familiarDays: 5,
-    masteredDays: 10,
-    expertDays: 30,
-    lapseDays: 2,
-    maxDays: 40,
-  };
-  const updated = await store.updateMyWordbook(CLIENT, book.id, { reviewSchedule: schedule });
-  assert.deepEqual(updated?.reviewSchedule, schedule);
-  const state = async () => {
-    const word = (await store.listWords(CLIENT, book.id))![0]!;
-    return { level: word.level, interval: word.reviewIntervalDays, due: word.nextReviewAt };
-  };
-
+  const schedule = { learningDays: 2, familiarDays: 5, masteredDays: 10, expertDays: 30, lapseDays: 2, maxDays: 40 };
+  assert.deepEqual((await store.updateMyWordbook(CLIENT, book.id, { reviewSchedule: schedule }))?.reviewSchedule, schedule);
   await store.recordEvent(CLIENT, { kind: "mark", wordbookId: book.id, wordId: book.wordId, level: 1 });
-  assert.deepEqual(await state(), { level: 1, interval: 2, due: "2026-01-03T09:00:00.000Z" });
-  clock = new Date("2026-01-02T09:00:00.000Z");
+  assert.deepEqual(await wordState(store, book.id), { level: 1, interval: 2, due: "2026-01-02T20:00:00.000Z" });
+});
+
+test("store FSRS: 标熟 removes a learned word from review until it is restored", async () => {
+  let clock = new Date("2026-01-01T09:00:00.000Z");
+  const store = new InMemoryStudyStore({ now: () => clock });
+  const book = await singleWordBook(store, "标熟与恢复");
+  await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+  const learned = await wordState(store, book.id);
+  await store.recordEvent(CLIENT, { kind: "mark", wordbookId: book.id, wordId: book.wordId, level: 4 });
+  assert.deepEqual(await wordState(store, book.id), { level: 4, interval: learned.interval, due: undefined });
+  assert.equal((await store.listWords(CLIENT, book.id))![0]!.suspended, true);
+  clock = new Date("2026-03-01T09:00:00.000Z");
   assert.equal((await store.getDashboard(CLIENT, book.id))!.todayPlan.review.target, 0);
 
-  clock = new Date("2026-01-03T09:00:00.000Z");
+  const restored = await store.batchWords(CLIENT, book.id, { action: "restore-review", wordIds: [book.wordId] });
+  assert.deepEqual(restored?.succeededIds, [book.wordId]);
+  const after = (await store.listWords(CLIENT, book.id))![0]!;
+  assert.equal(after.suspended, undefined);
+  assert.equal(after.level, learned.level);
+  // It was overdue while suspended, so it is due again right away rather than in the past.
+  assert.equal(after.nextReviewAt, "2026-02-28T20:00:00.000Z");
   assert.equal((await store.getDashboard(CLIENT, book.id))!.todayPlan.review.target, 1);
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
-  assert.deepEqual(await state(), { level: 2, interval: 5, due: "2026-01-08T09:00:00.000Z" });
-
-  clock = new Date("2026-01-08T09:00:00.000Z");
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "unknown" });
-  assert.deepEqual(await state(), { level: 1, interval: 2, due: "2026-01-10T09:00:00.000Z" });
-
-  await store.recordEvent(CLIENT, { kind: "mark", wordbookId: book.id, wordId: book.wordId, level: 4 });
-  assert.deepEqual(await state(), { level: 4, interval: 30, due: "2026-02-07T09:00:00.000Z" });
-  clock = new Date("2026-02-07T09:00:00.000Z");
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
-  assert.deepEqual(await state(), { level: 4, interval: 40, due: "2026-03-19T09:00:00.000Z" });
 });
 
 test("store retention compacts old activity without resetting long-term review state", async () => {
   let clock = new Date("2026-01-01T09:00:00.000Z");
   const store = new InMemoryStudyStore({ now: () => clock });
   const book = await singleWordBook(store, "长期记忆保留");
-  await store.recordEvent(CLIENT, { kind: "mark", wordbookId: book.id, wordId: book.wordId, level: 4 });
+  await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+  for (let review = 0; review < 3; review += 1) {
+    clock = new Date(Date.parse((await wordState(store, book.id)).due!) + 3_600_000);
+    await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
+  }
+  const before = await wordState(store, book.id);
+  assert.equal(before.level, 4);
 
-  // Returning after the 90-day detailed-event window used to discard the L4 history before
-  // appending this verdict, which replayed the word from L0. The compacted baseline prevents that.
-  clock = new Date("2026-04-11T09:00:00.000Z");
+  // Returning after the 90-day detailed-event window compacts history into a baseline that keeps
+  // FSRS memory, so this recall grows the interval instead of replaying the word from L0.
+  clock = new Date(Date.parse(before.due!) + 3_600_000);
   await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: book.wordId, verdict: "know" });
-  const word = (await store.listWords(CLIENT, book.id))![0]!;
-  assert.deepEqual(
-    { level: word.level, interval: word.reviewIntervalDays, due: word.nextReviewAt },
-    { level: 4, interval: 49, due: "2026-05-30T09:00:00.000Z" },
-  );
+  const after = await wordState(store, book.id);
+  assert.equal(after.level, 4);
+  assert.ok(after.interval > before.interval, `${after.interval} > ${before.interval}`);
 
   // The synthetic baseline is persistence plumbing, not a fake learner action.
   const dashboard = (await store.getDashboard(CLIENT, book.id))!;
@@ -1751,13 +1754,10 @@ test("store progress: levels tally l0..l4 and the weighted mastery percent", asy
   ] });
   const items = (await store.listWords(CLIENT, book.id))!;
   const idOf = (word: string) => items.find((item) => item.word === word)!.id;
-  // alpha stays L0. bravo -> L1. charlie -> L2. delta -> L3. echo -> L4 (mark).
+  // alpha stays L0. bravo -> L1 (learned). charlie/delta/echo -> manual L2/L3/L4 marks.
   await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: idOf("bravo") });
-  await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: idOf("charlie") });
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: idOf("charlie"), verdict: "know" });
-  await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: idOf("delta") });
-  await store.recordEvent(CLIENT, { kind: "flashcard", wordbookId: book.id, wordId: idOf("delta"), verdict: "know" });
-  await store.recordEvent(CLIENT, { kind: "dictation", wordbookId: book.id, wordId: idOf("delta"), correct: true });
+  await store.recordEvent(CLIENT, { kind: "mark", wordbookId: book.id, wordId: idOf("charlie"), level: 2 });
+  await store.recordEvent(CLIENT, { kind: "mark", wordbookId: book.id, wordId: idOf("delta"), level: 3 });
   await store.recordEvent(CLIENT, { kind: "mark", wordbookId: book.id, wordId: idOf("echo"), level: 4 });
 
   const bookCard = (await store.getMyWordbook(CLIENT, book.id))!;

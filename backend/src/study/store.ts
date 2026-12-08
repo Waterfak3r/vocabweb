@@ -16,11 +16,16 @@ import {
   validateContributionMerge,
 } from "./collaboration.js";
 import {
-  BATCH_SIZE, DEFAULT_WORDBOOK_STUDY_PREFERENCES, RETENTION_MS, card, catalogCard as buildCatalogCard, clone, compactLearningEvents, day, defaultClient,
-  EMPTY, eventsByWordbook, ladderEventLevels, ladderOf, ladderReplay, ladderStates, migrate, progressFromStates, queueItem, replayLadder, reviewDue, reviewLane, reviewScheduleOf,
-  sameMeanings, shiftDay, studiedWord, toCatalogWords, toWordbookWords, visibleTo,
+  BATCH_SIZE, DEFAULT_WORDBOOK_STUDY_PREFERENCES, RETENTION_MS, card, catalogCard as buildCatalogCard, clone, compactLearningEvents, defaultClient,
+  EMPTY, eventsByWordbook, migrate, queueItem, reviewScheduleOf,
+  sameMeanings, shortActivityMeaning, studiedWord, toCatalogWords, toWordbookWords, visibleTo,
 } from "./ladder.js";
 import { entryIdOf } from "./entry-id.js";
+import {
+  dueCountOfStates, isReviewDue, learningDayKey, levelFromStability, learningDayOf, previewReview, progressOfStates, replayFsrs, resolveTimeZone,
+  retainedFsrsState, studyReplay, studyReviewLane, studyStateOf, studyStates,
+  type FsrsContext, type StudyReviewLane, type WordStudyState,
+} from "./fsrs.js";
 import type { ClientData, State } from "./ladder.js";
 import type {
   AccountAvatar, AccountAvatarInput, AccountStudyProfile, AccountUser, BatchWordInput, BatchWordResult, CatalogAuthor, CatalogCard, CatalogConflict, CatalogContribution, CatalogContributionView,
@@ -30,7 +35,7 @@ import type {
   ImportDraft, ImportDraftEntry, ImportDraftTaskSummary, LearningEvent, LearningEventInput, LearningQueueItem, LevelCounts, MyWordbook, MyWordbookCard, MyWordbookWordsPage, MyWordbookWordsQuery,
   MeaningPreference, ResolveCatalogContributionInput, ResolvedImportDraftEntry, RevertPreview, RevertRevisionInput, ReviewSchedule, RevisionMutationResult,
   StartStudyRoundInput, StudyChoiceOption, StudyDashboard, StudyRound, StudyRoundAnswerInput, StudyRoundMutationResult, StudyRoundView,
-  StudyRoundTask, StudyRoundTaskOptions, StudyStore, StudyWordEntry, SyncedStudySettings, UpdateCatalogWordbookInput, UpdateMyWordbookInput,
+  StudyRoundTask, StudyRoundTaskOptions, StudyRoundUndoEntry, StudyStore, StudyWordEntry, SyncedStudySettings, UpdateCatalogWordbookInput, UpdateMyWordbookInput,
   UpdateStudySettingsInput, UpdateWordInput, UpdateWordResult, UploadCatalogWordbookInput, WordbookStudyPreferences, WordbookWord,
   WordLearningStatus, WordLevel,
 } from "./types.js";
@@ -53,6 +58,9 @@ export type StudyRoundSelectionContext = {
   preferences: WordbookStudyPreferences;
   schedule: ReviewSchedule;
   events: LearningEvent[];
+  fsrs: FsrsContext;
+  /** Maximum words in one round (one "group"). */
+  groupSize: number;
 };
 
 export const DEFAULT_STUDY_RESOURCE_LIMITS: StudyResourceLimits = {
@@ -64,6 +72,7 @@ export const DEFAULT_STUDY_RESOURCE_LIMITS: StudyResourceLimits = {
 const STUDY_ROUND_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_STUDY_ROUNDS_PER_CLIENT = 20;
 const MAX_PROCESSED_ROUND_OPERATIONS = 2_000;
+const MAX_ROUND_UNDO = 20;
 const MAX_PERSISTENCE_RETRIES = 8;
 const COMMON_PREFIXES = [
   "anti", "auto", "counter", "inter", "micro", "mis", "multi", "non", "over", "post", "pre", "re", "semi", "sub", "super", "trans", "un", "under",
@@ -111,15 +120,45 @@ export function summarizeImportDraftTasks(drafts: ImportDraft[]): ImportDraftTas
   }).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 }
 
+export const DEFAULT_ROUND_GROUP_SIZE = 20;
+const LEGACY_DEFAULT_EXERCISES = ["self-rating", "meaning-choice"] as const;
+
+/**
+ * Resolve stored preferences against today's defaults without rewriting them. Preferences saved
+ * by the two-exercise era that still equal that old default (and were never explicitly chosen)
+ * now mean the single self-rating pass; any other stored choice is kept as the learner set it.
+ */
+export function effectiveStudyPreferences(stored: WordbookStudyPreferences | undefined): WordbookStudyPreferences {
+  const preferences = clone(stored ?? DEFAULT_WORDBOOK_STUDY_PREFERENCES);
+  for (const mode of ["new", "review"] as const) {
+    const current = preferences.modes[mode];
+    // Order matters: the old release saved re-ticked exercises at the end, so a reversed list was
+    // a manual choice. The frontend applies the same exact-order rule.
+    const legacyDefault = current.exerciseTypes.length === LEGACY_DEFAULT_EXERCISES.length
+      && LEGACY_DEFAULT_EXERCISES.every((exercise, index) => current.exerciseTypes[index] === exercise);
+    if (!current.exerciseTypesCustomized && legacyDefault) current.exerciseTypes = ["self-rating"];
+  }
+  return preferences;
+}
+
 function preferencesOf(book: MyWordbook): WordbookStudyPreferences {
-  return clone(book.studyPreferences ?? DEFAULT_WORDBOOK_STUDY_PREFERENCES);
+  return effectiveStudyPreferences(book.studyPreferences);
+}
+
+export function roundGroupSize(preferences: WordbookStudyPreferences): number {
+  return Math.min(100, Math.max(5, preferences.plan.groupSize ?? DEFAULT_ROUND_GROUP_SIZE));
+}
+
+/** Missed words return after 3-5 other cards, deterministic per task so replays stay stable. */
+function retryOffset(taskId: string): number {
+  return 3 + (stableHash(taskId) % 3);
 }
 
 function roundTaskKey(task: Pick<StudyRoundTask, "wordId" | "exercise">): string {
   return `${task.wordId}:${task.exercise}`;
 }
 
-function dueTimestamp(state: ReturnType<typeof ladderOf>): number {
+function dueTimestamp(state: Pick<WordStudyState, "nextReviewAt" | "lastStudiedAt">): number {
   const value = state.nextReviewAt ?? state.lastStudiedAt;
   const parsed = value ? Date.parse(value) : 0;
   return Number.isFinite(parsed) ? parsed : 0;
@@ -167,25 +206,47 @@ function bigrams(word: string): Set<string> {
   return result;
 }
 
-function spellingSimilarity(left: string, right: string): number {
-  const a = bigrams(left);
-  const b = bigrams(right);
-  let shared = 0;
-  for (const pair of a) if (b.has(pair)) shared += 1;
-  return shared / Math.max(1, a.size + b.size - shared);
-}
-
-function lexicalSimilarity(target: string, candidate: string): number {
-  const targetRoots = stripAffixes(target);
+function lexicalSimilarityWithPrecomputed(
+  target: string,
+  targetRoots: Set<string>,
+  targetBigrams: Set<string>,
+  candidate: string,
+): number {
   const candidateRoots = stripAffixes(candidate);
   let score = 0;
-  if ([...targetRoots].some((root) => candidateRoots.has(root) && root.length >= 4)) score += 120;
-  if ([...targetRoots].some((root) => root.length >= 4 && (candidate.includes(root) || [...candidateRoots].some((other) => other.includes(root))))) score += 70;
+  for (const root of targetRoots) {
+    if (root.length < 4) continue;
+    if (candidateRoots.has(root)) {
+      score += 120;
+      break;
+    }
+  }
+  for (const root of targetRoots) {
+    if (root.length < 4) continue;
+    if (candidate.includes(root)) {
+      score += 70;
+      break;
+    }
+    let matched = false;
+    for (const other of candidateRoots) {
+      if (other.includes(root)) {
+        matched = true;
+        break;
+      }
+    }
+    if (matched) {
+      score += 70;
+      break;
+    }
+  }
   if (COMMON_PREFIXES.some((prefix) => target.startsWith(prefix) && candidate.startsWith(prefix))) score += 30;
   if (COMMON_SUFFIXES.some((suffix) => target.endsWith(suffix) && candidate.endsWith(suffix))) score += 30;
   score += Math.min(4, sharedEdge(target, candidate)) * 5;
   score += Math.min(4, sharedEdge(target, candidate, true)) * 5;
-  score += spellingSimilarity(target, candidate) * 40;
+  const b = bigrams(candidate);
+  let shared = 0;
+  for (const pair of targetBigrams) if (b.has(pair)) shared += 1;
+  score += (shared / Math.max(1, targetBigrams.size + b.size - shared)) * 40;
   score -= Math.abs(target.length - candidate.length) * 1.5;
   return score;
 }
@@ -199,20 +260,25 @@ function stableHash(value: string): number {
   return result >>> 0;
 }
 
+/**
+ * Words reviewed successfully in today's learning day, grouped by the lane they started the day in.
+ * Events must be in chronological order per word (store order is chronological).
+ */
 export function completedReviewLanes(
   events: LearningEvent[],
-  schedule: ReviewSchedule,
-  today: string,
+  context: FsrsContext,
+  today: number,
 ): { protected: Set<string>; regular: Set<string>; backlog: Set<string> } {
   const result = { protected: new Set<string>(), regular: new Set<string>(), backlog: new Set<string>() };
   const history = new Map<string, LearningEvent[]>();
-  const startingLane = new Map<string, keyof typeof result | null>();
+  const startingLane = new Map<string, StudyReviewLane | null>();
   for (const event of events) {
     const bucket = history.get(event.wordId) ?? [];
-    const eventDay = day(new Date(event.occurredAt));
+    const eventDay = learningDayOf(Date.parse(event.occurredAt), context.timeZone);
     if (event.kind === "flashcard" && eventDay === today) {
       if (!startingLane.has(event.wordId)) {
-        startingLane.set(event.wordId, reviewLane(replayLadder(bucket, undefined, schedule), new Date(event.occurredAt), schedule));
+        const ordered = [...bucket].sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
+        startingLane.set(event.wordId, studyReviewLane(replayFsrs(ordered, context), new Date(event.occurredAt)));
       }
       if (event.verdict === "know") {
         const lane = startingLane.get(event.wordId);
@@ -488,6 +554,9 @@ export abstract class BaseStore implements StudyStore {
       });
       if (usedRoundIds.has(round.id)) round.id = randomUUID();
       usedRoundIds.add(round.id);
+      // Undo entries hold pre-merge event, word and task ids; replaying one against the account
+      // could retract the account's own history. Answers given before sign-in are final.
+      delete round.undo;
     }
     target.wordbooks.push(...incoming.wordbooks);
     target.events.push(...incoming.events);
@@ -583,7 +652,7 @@ export abstract class BaseStore implements StudyStore {
   async addCatalogToMine(clientId: string, id: string): Promise<{ wordbook: MyWordbookCard; created: boolean } | null> { return await this.mutate((state) => {
     const source = state.catalog.find((book) => book.id === id); if (!source || !visibleTo(source, clientId)) return null;
     const client = this.client(state, clientId); const existing = client.wordbooks.find((book) => !book.deletedAt && book.sourceCatalogId === id);
-    if (existing) return { wordbook: card(existing, client.events), created: false };
+    if (existing) return { wordbook: this.wordbookCard(state, client, existing), created: false };
     this.recordAdoption(source, clientId); const at = this.now().toISOString();
     const book: MyWordbook = {
       id: `my-${randomUUID()}`,
@@ -595,7 +664,7 @@ export abstract class BaseStore implements StudyStore {
       updatedAt: at,
       words: toWordbookWords(source.words, at),
     };
-    client.wordbooks.push(book); return { wordbook: card(book, client.events), created: true };
+    client.wordbooks.push(book); return { wordbook: this.wordbookCard(state, client, book), created: true };
   }); }
   async uploadCatalog(clientId: string, input: UploadCatalogWordbookInput): Promise<CatalogCard | null> { return await this.mutate((state) => {
     const client = this.client(state, clientId); const source = input.sourceWordbookId ? client.wordbooks.find((item) => item.id === input.sourceWordbookId && !item.deletedAt) : undefined;
@@ -797,7 +866,7 @@ export abstract class BaseStore implements StudyStore {
       if (!source) return null;
       const client = this.client(state, clientId);
       const existing = client.wordbooks.find((book) => !book.deletedAt && book.sourceCatalogId === source.id);
-      if (existing) return { wordbook: card(existing, client.events), created: false };
+      if (existing) return { wordbook: this.wordbookCard(state, client, existing), created: false };
       this.recordAdoption(source, clientId);
       const at = this.now().toISOString();
       const book: MyWordbook = {
@@ -806,7 +875,7 @@ export abstract class BaseStore implements StudyStore {
         createdAt: at, updatedAt: at, words: toWordbookWords(source.words, at),
       };
       client.wordbooks.push(book);
-      return { wordbook: card(book, client.events), created: true };
+      return { wordbook: this.wordbookCard(state, client, book), created: true };
     });
   }
 
@@ -1156,9 +1225,11 @@ export abstract class BaseStore implements StudyStore {
         pronunciation: { accent: "gb" as const },
         updatedAt: this.now().toISOString(),
       };
+      const timeZone = input.timeZone ?? current.timeZone;
       const settings: SyncedStudySettings = {
         shortcuts: clone(input.shortcuts ?? current.shortcuts),
         pronunciation: clone(input.pronunciation ?? current.pronunciation),
+        ...(timeZone ? { timeZone } : {}),
         updatedAt: this.now().toISOString(),
       };
       client.studySettings = settings;
@@ -1168,15 +1239,19 @@ export abstract class BaseStore implements StudyStore {
   async listMyWordbooks(clientId: string, trash: boolean): Promise<MyWordbookCard[]> { return await this.read((state) => {
     const client = this.clientView(state, clientId);
     const events = eventsByWordbook(client.events);
+    const now = this.now();
     return client.wordbooks
       .filter((book) => Boolean(book.deletedAt) === trash)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((book) => card(book, events.get(book.id) ?? []));
+      .map((book) => {
+        const bookEvents = events.get(book.id) ?? [];
+        return this.wordbookCard(state, client, book, bookEvents, now);
+      });
   }); }
   async createMyWordbook(clientId: string, input: CreateMyWordbookInput): Promise<MyWordbookCard> { return await this.mutateClient(clientId, (state) => {
     const at = this.now().toISOString(); const client = this.client(state, clientId);
     const book: MyWordbook = { id: `my-${randomUUID()}`, title: input.title, description: input.description ?? "", ...(input.category ? { category: input.category } : {}), createdAt: at, updatedAt: at, words: toWordbookWords(input.words ?? [], at) };
-    client.wordbooks.push(book); return card(book, client.events);
+    client.wordbooks.push(book); return this.wordbookCard(state, client, book);
   }); }
   async updateMyWordbook(clientId: string, id: string, input: UpdateMyWordbookInput): Promise<MyWordbookCard | null> { return await this.mutateClient(clientId, (state) => {
     const client = this.client(state, clientId); const book = client.wordbooks.find((item) => item.id === id && !item.deletedAt);
@@ -1187,24 +1262,29 @@ export abstract class BaseStore implements StudyStore {
     if (input.reviewSchedule) book.reviewSchedule = clone(input.reviewSchedule);
     if (input.studyPreferences) book.studyPreferences = clone(input.studyPreferences);
     book.updatedAt = this.now().toISOString();
-    return card(book, client.events);
+    return this.wordbookCard(state, client, book);
   }); }
-  async getMyWordbook(clientId: string, id: string): Promise<MyWordbookCard | null> { return await this.read((state) => { const client = this.clientView(state, clientId); const book = client.wordbooks.find((item) => item.id === id && !item.deletedAt); return book ? card(book, client.events) : null; }); }
+  async getMyWordbook(clientId: string, id: string): Promise<MyWordbookCard | null> { return await this.read((state) => {
+    const client = this.clientView(state, clientId);
+    const book = client.wordbooks.find((item) => item.id === id && !item.deletedAt);
+    if (!book) return null;
+    return this.wordbookCard(state, client, book);
+  }); }
   async deleteMyWordbook(clientId: string, id: string): Promise<boolean> { return await this.mutateClient(clientId, (state) => { const client = this.client(state, clientId); const book = client.wordbooks.find((item) => item.id === id && !item.deletedAt); if (!book) return false; const at = this.now().toISOString(); book.deletedAt = at; book.updatedAt = at; client.studyRounds = client.studyRounds.filter((round) => round.wordbookId !== id); return true; }); }
-  async restoreMyWordbook(clientId: string, id: string): Promise<MyWordbookCard | null> { return await this.mutateClient(clientId, (state) => { const client = this.client(state, clientId); const book = client.wordbooks.find((item) => item.id === id && item.deletedAt); if (!book) return null; book.deletedAt = undefined; book.updatedAt = this.now().toISOString(); return card(book, client.events); }); }
+  async restoreMyWordbook(clientId: string, id: string): Promise<MyWordbookCard | null> { return await this.mutateClient(clientId, (state) => { const client = this.client(state, clientId); const book = client.wordbooks.find((item) => item.id === id && item.deletedAt); if (!book) return null; book.deletedAt = undefined; book.updatedAt = this.now().toISOString(); return this.wordbookCard(state, client, book); }); }
   async listWords(clientId: string, id: string, status?: WordLearningStatus): Promise<LearningQueueItem[] | null> { return await this.read((state) => {
     const client = this.clientView(state, clientId); const book = client.wordbooks.find((item) => item.id === id && !item.deletedAt); if (!book) return null;
-    const states = ladderStates(client.events.filter((event) => event.wordbookId === id), reviewScheduleOf(book));
-    return book.words.map((word) => queueItem(word, ladderOf(states, word.id))).filter((word) => !status || word.status === status);
+    const states = this.bookStates(state, client, book);
+    return book.words.map((word) => queueItem(word, studyStateOf(states, word.id))).filter((word) => !status || word.status === status);
   }); }
   async listWordPage(clientId: string, id: string, query: MyWordbookWordsQuery): Promise<MyWordbookWordsPage | null> { return await this.read((state) => {
     const client = this.clientView(state, clientId);
     const book = client.wordbooks.find((item) => item.id === id && !item.deletedAt);
     if (!book) return null;
-    const states = ladderStates(client.events.filter((event) => event.wordbookId === id), reviewScheduleOf(book));
+    const states = this.bookStates(state, client, book);
     const levelCounts: LevelCounts = { l0: 0, l1: 0, l2: 0, l3: 0, l4: 0 };
     const leveled = book.words.map((word) => {
-      const wordState = ladderOf(states, word.id);
+      const wordState = studyStateOf(states, word.id);
       levelCounts[`l${wordState.level}` as keyof LevelCounts] += 1;
       return { word, state: wordState };
     });
@@ -1250,13 +1330,13 @@ export abstract class BaseStore implements StudyStore {
   async addWordToMyWordbook(clientId: string, wordbookId: string, entry: StudyWordEntry): Promise<{ word: LearningQueueItem; created: boolean } | null> { return await this.mutateClientWordbook(clientId, wordbookId, [], (state) => {
     const client = this.client(state, clientId); const book = client.wordbooks.find((item) => item.id === wordbookId && !item.deletedAt); if (!book) return null;
     // Words are stored normalized; dedupe on an exact normalized match.
-    const states = ladderStates(client.events.filter((event) => event.wordbookId === wordbookId), reviewScheduleOf(book));
+    const states = this.bookStates(state, client, book);
     const existing = book.words.find((word) => word.word === entry.word);
-    if (existing) return { word: queueItem(existing, ladderOf(states, existing.id)), created: false };
+    if (existing) return { word: queueItem(existing, studyStateOf(states, existing.id)), created: false };
     const at = this.now().toISOString();
     const added: WordbookWord = { ...clone(entry), id: randomUUID(), addedAt: at };
     book.words.push(added); book.updatedAt = at;
-    return { word: queueItem(added, ladderOf(states, added.id)), created: true };
+    return { word: queueItem(added, studyStateOf(states, added.id)), created: true };
   }); }
   async purgeMyWordbook(clientId: string, id: string): Promise<boolean> { return await this.mutateClient(clientId, (state) => {
     const client = this.client(state, clientId); const index = client.wordbooks.findIndex((item) => item.id === id && item.deletedAt);
@@ -1298,8 +1378,8 @@ export abstract class BaseStore implements StudyStore {
     }
     book.updatedAt = this.now().toISOString();
     // A rename keeps the word id, so its replayed proficiency survives unchanged.
-    const ladderState = ladderOf(ladderStates(client.events.filter((event) => event.wordbookId === wordbookId), reviewScheduleOf(book)), target.id);
-    return { kind: "updated", word: studiedWord(target, ladderState) };
+    const wordState = studyStateOf(this.bookStates(state, client, book), target.id);
+    return { kind: "updated", word: studiedWord(target, wordState) };
   }); }
   async batchWords(clientId: string, wordbookId: string, input: BatchWordInput): Promise<BatchWordResult | null> { return await this.mutateClientWordbook(clientId, wordbookId, input.wordIds, (state) => {
     const client = this.client(state, clientId);
@@ -1329,6 +1409,23 @@ export abstract class BaseStore implements StudyStore {
         });
         succeededIds.push(word.id);
       }
+    } else if (input.action === "restore-review") {
+      const at = this.now().toISOString();
+      const states = this.bookStates(state, client, book);
+      for (const word of book.words) {
+        if (!existingIds.has(word.id)) continue;
+        const current = studyStateOf(states, word.id);
+        if (current.suspended) {
+          // `level` keeps the rung the word returns to, so older releases read a plain manual mark.
+          const level: WordLevel = current.stability === undefined ? 0 : levelFromStability(current.stability);
+          client.events.push({
+            kind: "mark", wordbookId, word: word.word, wordId: word.id,
+            level, restore: true, id: randomUUID(), occurredAt: at,
+          });
+        }
+        succeededIds.push(word.id);
+      }
+      if (succeededIds.length) book.updatedAt = at;
     } else {
       for (const word of book.words) {
         if (!existingIds.has(word.id)) continue;
@@ -1503,19 +1600,40 @@ export abstract class BaseStore implements StudyStore {
         sibling.updatedAt = at;
       }
     }
-    return card(book, client.events);
+    return this.wordbookCard(state, client, book);
   }); }
-  private studyRoundView(client: ClientData, round: StudyRound): StudyRoundView {
-    const currentWordId = round.queue[0]?.wordId;
-    if (!currentWordId) return { ...clone(round), currentWord: null };
+  private studyRoundView(state: State, client: ClientData, round: StudyRound): StudyRoundView {
+    const { undo, ...persisted } = round;
     const book = client.wordbooks.find((item) => item.id === round.wordbookId && !item.deletedAt);
-    const currentWord = book?.words.find((word) => word.id === currentWordId);
-    if (!book || !currentWord) return { ...clone(round), currentWord: null };
-    const states = ladderStates(
-      client.events.filter((event) => event.wordbookId === book.id && event.wordId === currentWord.id),
-      reviewScheduleOf(book),
+    const wordsById = new Map((book?.words ?? []).map((word) => [word.id, word]));
+    const mistakes: StudyRoundView["mistakes"] = [];
+    for (const [verdict, ids] of [["unknown", round.unknownWordIds], ["vague", round.vagueWordIds]] as const) {
+      for (const wordId of ids) {
+        const word = wordsById.get(wordId);
+        if (!word || mistakes.some((item) => item.wordId === wordId)) continue;
+        mistakes.push({ wordId, word: word.word, verdict, ...shortActivityMeaning(word) });
+      }
+    }
+    const view = {
+      ...clone(persisted),
+      canUndo: Boolean(undo?.length && undo.at(-1)!.revisionAfter === round.revision),
+      mistakes,
+    };
+    const currentWordId = round.queue[0]?.wordId;
+    const currentWord = currentWordId ? wordsById.get(currentWordId) : undefined;
+    if (!book || !currentWord) return { ...view, currentWord: null };
+    const context = this.fsrsContextFor(state, client, book);
+    const wordState = replayFsrs(
+      client.events
+        .filter((event) => event.wordbookId === book.id && event.wordId === currentWord.id)
+        .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt)),
+      context,
     );
-    return { ...clone(round), currentWord: queueItem(currentWord, ladderOf(states, currentWord.id)) };
+    return {
+      ...view,
+      currentWord: queueItem(currentWord, wordState),
+      preview: previewReview(wordState, { wordbookId: book.id, wordId: currentWord.id }, this.now(), context.timeZone),
+    };
   }
 
   async startStudyRound(clientId: string, input: StartStudyRoundInput): Promise<{ round: StudyRoundView; resumed: boolean } | null> {
@@ -1540,13 +1658,15 @@ export abstract class BaseStore implements StudyStore {
       if (existing) {
         existing.updatedAt = now.toISOString();
         existing.expiresAt = expiresAt;
-        return { round: this.studyRoundView(client, existing), resumed: true };
+        return { round: this.studyRoundView(state, client, existing), resumed: true };
       }
 
       const preferences = preferencesOf(book);
       const modePreferences = preferences.modes[input.mode];
       const events = client.events.filter((event) => event.wordbookId === book.id);
       const schedule = reviewScheduleOf(book);
+      const fsrs = this.fsrsContextFor(state, client, book);
+      const groupSize = roundGroupSize(preferences);
       const indexedWordIds = await this.selectStudyRoundWordIds({
         clientId,
         wordbookId: book.id,
@@ -1556,64 +1676,54 @@ export abstract class BaseStore implements StudyStore {
         preferences,
         schedule,
         events,
+        fsrs,
+        groupSize,
       });
       let wordIds: string[];
       if (indexedWordIds !== null) {
         wordIds = indexedWordIds;
       } else {
-        const states = ladderStates(events, schedule);
+        const states = studyStates(events, fsrs);
+        const today = learningDayOf(now.getTime(), fsrs.timeZone);
         let selected: WordbookWord[] = [];
         if (input.mode === "new") {
-          const afterById = ladderEventLevels(events, schedule);
-          const today = day(now);
-          const completedToday = new Set(
-            events
-              .filter((event) => event.kind === "new" && day(new Date(event.occurredAt)) === today && afterById.get(event.id) === 1)
-              .map((event) => event.wordId),
-          ).size;
-          const unstudied = book.words.filter((word) => ladderOf(states, word.id).level === 0);
+          const completedToday = book.words.filter((word) => studyStateOf(states, word.id).firstLearnedDay === today).length;
+          const unstudied = book.words.filter((word) => studyStateOf(states, word.id).level === 0);
           if (scope === "ahead") {
-            const batchSize = Math.min(200, Math.max(1, preferences.plan.newWords));
-            selected = unstudied.slice(0, batchSize);
+            selected = unstudied.slice(0, Math.min(groupSize, Math.max(1, preferences.plan.newWords)));
           } else {
             const remaining = Math.max(0, preferences.plan.newWords - completedToday);
-            selected = unstudied.slice(0, remaining);
+            selected = unstudied.slice(0, Math.min(groupSize, remaining));
           }
+        } else if (scope === "ahead") {
+          selected = book.words
+            .filter((word) => {
+              const wordState = studyStateOf(states, word.id);
+              // A word already rated today would not move (one memory update per learning day).
+              return wordState.level > 0 && !wordState.suspended && Boolean(wordState.nextReviewAt) && !isReviewDue(wordState, now)
+                && wordState.lastReviewDay !== today;
+            })
+            .sort((left, right) => dueTimestamp(studyStateOf(states, left.id)) - dueTimestamp(studyStateOf(states, right.id)))
+            .slice(0, groupSize);
         } else {
-          if (scope === "ahead") {
-            selected = book.words
-              .filter((word) => {
-                const wordState = ladderOf(states, word.id);
-                return wordState.level > 0 && !reviewDue(wordState, now, schedule);
-              })
-              .sort((left, right) => dueTimestamp(ladderOf(states, left.id)) - dueTimestamp(ladderOf(states, right.id)))
-              .slice(0, 200);
-          }
-          const lanes: Record<"protected" | "regular" | "backlog", WordbookWord[]> = {
-            protected: [],
-            regular: [],
-            backlog: [],
-          };
+          const lanes: Record<StudyReviewLane, WordbookWord[]> = { protected: [], regular: [], backlog: [] };
           for (const word of book.words) {
-            const lane = reviewLane(ladderOf(states, word.id), now, schedule);
+            const lane = studyReviewLane(studyStateOf(states, word.id), now);
             if (lane) lanes[lane].push(word);
           }
           lanes.protected.sort((left, right) => {
-            const a = ladderOf(states, left.id);
-            const b = ladderOf(states, right.id);
+            const a = studyStateOf(states, left.id);
+            const b = studyStateOf(states, right.id);
             return Number(b.relearning) - Number(a.relearning) || dueTimestamp(a) - dueTimestamp(b);
           });
-          lanes.regular.sort((left, right) => dueTimestamp(ladderOf(states, left.id)) - dueTimestamp(ladderOf(states, right.id)));
-          lanes.backlog.sort((left, right) => dueTimestamp(ladderOf(states, left.id)) - dueTimestamp(ladderOf(states, right.id)));
-          const completed = completedReviewLanes(events, schedule, day(now));
-          if (scope === "ahead") {
-            // The voluntary ahead deck was selected above and does not consume today's backlog cap.
-          } else if (scope === "backlog") {
-            const batchSize = Math.min(200, Math.max(50, preferences.plan.backlogReviews));
-            selected = lanes.backlog.slice(0, batchSize);
+          lanes.regular.sort((left, right) => dueTimestamp(studyStateOf(states, left.id)) - dueTimestamp(studyStateOf(states, right.id)));
+          lanes.backlog.sort((left, right) => dueTimestamp(studyStateOf(states, left.id)) - dueTimestamp(studyStateOf(states, right.id)));
+          if (scope === "backlog") {
+            selected = lanes.backlog.slice(0, groupSize);
           } else {
+            const completed = completedReviewLanes(events, fsrs, today);
             const remainingBacklog = Math.max(0, preferences.plan.backlogReviews - completed.backlog.size);
-            selected = [...lanes.protected, ...lanes.regular, ...lanes.backlog.slice(0, remainingBacklog)];
+            selected = [...lanes.protected, ...lanes.regular, ...lanes.backlog.slice(0, remainingBacklog)].slice(0, groupSize);
           }
         }
         wordIds = selected.map((word) => word.id);
@@ -1643,7 +1753,7 @@ export abstract class BaseStore implements StudyStore {
         ...(queue.length === 0 ? { completedAt: at } : {}),
       };
       client.studyRounds.push(round);
-      return { round: this.studyRoundView(client, round), resumed: false };
+      return { round: this.studyRoundView(state, client, round), resumed: false };
     });
   }
   async getStudyRound(clientId: string, id: string): Promise<StudyRoundView | null> {
@@ -1651,7 +1761,7 @@ export abstract class BaseStore implements StudyStore {
       const client = this.clientView(state, clientId);
       const round = client.studyRounds.find((item) => item.id === id && Date.parse(item.expiresAt) > this.now().getTime());
       if (!round || !client.wordbooks.some((book) => book.id === round.wordbookId && !book.deletedAt)) return null;
-      return this.studyRoundView(client, round);
+      return this.studyRoundView(state, client, round);
     });
   }
   async getStudyRoundTaskOptions(
@@ -1668,31 +1778,136 @@ export abstract class BaseStore implements StudyStore {
       const target = book?.words.find((word) => word.id === task?.wordId);
       if (!round || !task || task.id !== taskId || task.exercise !== "meaning-choice" || !book || !target) return null;
 
+      const preferredLanguage = meaningPreference ?? round.meaningPreference;
+      const zhHasPosPrefix = /^(?:n|v|vt|vi|a|adj|ad|adv|prep|conj|pron|num|art|int|interj|aux|abbr|pl)\.\s*/i;
       const asOption = (entry: StudyWordEntry, wordId: string): StudyChoiceOption | null => {
         const first = entry.meanings.find((meaning) => meaning.definition.trim()) ?? entry.meanings[0];
         const englishDefinition = first?.definition.trim();
         const chineseDefinition = entry.zhMeaning?.trim();
-        const definition = (meaningPreference ?? round.meaningPreference) === "zh"
+        const usingChinese = preferredLanguage === "zh" ? Boolean(chineseDefinition) : !englishDefinition;
+        const definition = preferredLanguage === "zh"
           ? chineseDefinition || englishDefinition
           : englishDefinition || chineseDefinition;
         if (!definition) return null;
-        return { wordId, word: entry.word, pos: first?.pos ?? "", definition };
+        const pos = usingChinese && zhHasPosPrefix.test(definition) ? "" : (first?.pos ?? "");
+        return { wordId, word: entry.word, pos, definition };
       };
       const correct = asOption(target, target.id);
       if (!correct) return { taskId: task.id, wordId: target.id, options: [] };
 
+      const targetRoots = stripAffixes(target.word);
+      const targetBigrams = bigrams(target.word);
+      const MAX_DISTRACTOR_POOL = 120;
+      const MIN_LOCAL_POOL = 30;
+      const targetPos = (target.meanings.find((meaning) => meaning.definition.trim()) ?? target.meanings[0])?.pos ?? "";
       const pool = new Map<string, { entry: StudyWordEntry; wordId: string; local: boolean }>();
-      for (const candidateBook of client.wordbooks.filter((item) => !item.deletedAt)) {
-        for (const candidate of candidateBook.words) {
-          if (!pool.has(candidate.word)) pool.set(candidate.word, { entry: candidate, wordId: candidate.id, local: candidateBook.id === book.id });
+      const addCandidate = (entry: StudyWordEntry, wordId: string, local: boolean) => {
+        if (entry.word === target.word || pool.has(entry.word)) return;
+        pool.set(entry.word, { entry, wordId, local });
+      };
+
+      if (book.words.length <= MAX_DISTRACTOR_POOL) {
+        for (const candidate of book.words) addCandidate(candidate, candidate.id, true);
+      } else {
+        const targetWord = target.word;
+        const targetLen = targetWord.length;
+        const targetFirst = targetWord[0] ?? "";
+        const longRoots = [...targetRoots].filter((root) => root.length >= 4);
+        const prefixLen = Math.min(4, targetLen);
+        const targetPrefixStrong = prefixLen >= 3 ? targetWord.slice(0, prefixLen) : "";
+        const targetPrefix3 = targetLen >= 3 ? targetWord.slice(0, 3) : "";
+        const targetPrefix2 = targetLen >= 2 ? targetWord.slice(0, 2) : "";
+        const targetSuffixStrong = targetLen >= 4 ? targetWord.slice(-4) : "";
+        const targetSuffix3 = targetLen >= 3 ? targetWord.slice(-3) : "";
+        const targetSuffix2 = targetLen >= 2 ? targetWord.slice(-2) : "";
+
+        // Partition candidates over the full book so early length-only matches cannot
+        // fill the pool and crowd out look-alike words further down the list.
+        const tierRootOrStrongAffix: typeof book.words = [];
+        const tierTriAffix: typeof book.words = [];
+        const tierBiAffix: typeof book.words = [];
+        const tierFirstChar: typeof book.words = [];
+        const tierLength: typeof book.words = [];
+
+        for (const candidate of book.words) {
+          const word = candidate.word;
+          if (word === targetWord) continue;
+          let matchesRoot = false;
+          for (let index = 0; index < longRoots.length; index += 1) {
+            if (word.includes(longRoots[index]!)) {
+              matchesRoot = true;
+              break;
+            }
+          }
+          const matchesStrongAffix = (targetPrefixStrong && word.startsWith(targetPrefixStrong))
+            || (targetSuffixStrong && word.endsWith(targetSuffixStrong));
+          if (matchesRoot || matchesStrongAffix) {
+            if (tierRootOrStrongAffix.length < MAX_DISTRACTOR_POOL) tierRootOrStrongAffix.push(candidate);
+            continue;
+          }
+          if ((targetPrefix3 && word.startsWith(targetPrefix3)) || (targetSuffix3 && word.endsWith(targetSuffix3))) {
+            if (tierTriAffix.length < MAX_DISTRACTOR_POOL) tierTriAffix.push(candidate);
+            continue;
+          }
+          if ((targetPrefix2 && word.startsWith(targetPrefix2)) || (targetSuffix2 && word.endsWith(targetSuffix2))) {
+            if (tierBiAffix.length < 60) tierBiAffix.push(candidate);
+            continue;
+          }
+          if (targetFirst && word[0] === targetFirst) {
+            if (tierFirstChar.length < 40) tierFirstChar.push(candidate);
+            continue;
+          }
+          if (tierLength.length < 40 && Math.abs(word.length - targetLen) <= 2) {
+            tierLength.push(candidate);
+          }
+        }
+
+        for (const bucket of [tierRootOrStrongAffix, tierTriAffix, tierBiAffix, tierFirstChar, tierLength]) {
+          for (const candidate of bucket) {
+            addCandidate(candidate, candidate.id, true);
+            if (pool.size >= MAX_DISTRACTOR_POOL) break;
+          }
+          if (pool.size >= MAX_DISTRACTOR_POOL) break;
+        }
+        if (pool.size < MAX_DISTRACTOR_POOL) {
+          const stride = Math.max(1, Math.floor(book.words.length / MAX_DISTRACTOR_POOL));
+          for (let index = 0; index < book.words.length && pool.size < MAX_DISTRACTOR_POOL; index += stride) {
+            const candidate = book.words[index]!;
+            addCandidate(candidate, candidate.id, true);
+          }
         }
       }
-      state.catalog.forEach((catalogBook) => catalogBook.words.forEach((candidate, index) => {
-        if (!pool.has(candidate.word)) {
-          pool.set(candidate.word, { entry: candidate, wordId: `catalog-${catalogBook.id}-${index}`, local: false });
+
+      if (pool.size < MIN_LOCAL_POOL) {
+        for (const candidateBook of client.wordbooks) {
+          if (candidateBook.deletedAt || candidateBook.id === book.id) continue;
+          for (const candidate of candidateBook.words) {
+            addCandidate(candidate, candidate.id, false);
+            if (pool.size >= MAX_DISTRACTOR_POOL) break;
+          }
+          if (pool.size >= MAX_DISTRACTOR_POOL) break;
         }
-      }));
-      pool.delete(target.word);
+      }
+
+      if (pool.size < MIN_LOCAL_POOL) {
+        for (const catalogBook of state.catalog) {
+          for (let index = 0; index < catalogBook.words.length && pool.size < MAX_DISTRACTOR_POOL; index += 1) {
+            const candidate = catalogBook.words[index]!;
+            if (targetPos && candidate.meanings[0]?.pos && candidate.meanings[0].pos !== targetPos) continue;
+            addCandidate(candidate, `catalog-${catalogBook.id}-${index}`, false);
+          }
+          if (pool.size >= MAX_DISTRACTOR_POOL) break;
+        }
+        if (pool.size < MIN_LOCAL_POOL) {
+          for (const catalogBook of state.catalog) {
+            for (let index = 0; index < catalogBook.words.length && pool.size < MAX_DISTRACTOR_POOL; index += 1) {
+              const candidate = catalogBook.words[index]!;
+              addCandidate(candidate, `catalog-${catalogBook.id}-${index}`, false);
+            }
+            if (pool.size >= MAX_DISTRACTOR_POOL) break;
+          }
+        }
+      }
 
       const definitions = new Set([correct.definition.trim().toLocaleLowerCase()]);
       const ranked = [...pool.values()]
@@ -1706,7 +1921,7 @@ export abstract class BaseStore implements StudyStore {
         })
         .map((item) => ({
           ...item,
-          score: lexicalSimilarity(target.word, item.candidate.entry.word) + (item.candidate.local ? 4 : 0),
+          score: lexicalSimilarityWithPrecomputed(target.word, targetRoots, targetBigrams, item.candidate.entry.word) + (item.candidate.local ? 4 : 0),
         }))
         .sort((left, right) => right.score - left.score || left.option.word.localeCompare(right.option.word))
         .slice(0, 3)
@@ -1722,14 +1937,16 @@ export abstract class BaseStore implements StudyStore {
       const client = this.client(state, clientId);
       const round = client.studyRounds.find((item) => item.id === id);
       if (!round || round.completedAt || Date.parse(round.expiresAt) <= this.now().getTime() || round.queue.length === 0) return { kind: "not-found" };
-      if (round.revision !== revision) return { kind: "conflict", round: this.studyRoundView(client, round) };
+      if (round.revision !== revision) return { kind: "conflict", round: this.studyRoundView(state, client, round) };
       const firstWordId = round.queue[0]!.wordId;
       const moved = round.queue.filter((task) => task.wordId === firstWordId);
       round.queue = [...round.queue.filter((task) => task.wordId !== firstWordId), ...moved];
+      // Undo entries restore the queue as it was before each answer; after a reorder they no longer apply.
+      delete round.undo;
       round.revision += 1;
       round.updatedAt = this.now().toISOString();
       round.expiresAt = new Date(this.now().getTime() + STUDY_ROUND_TTL_MS).toISOString();
-      return { kind: "updated", round: this.studyRoundView(client, round) };
+      return { kind: "updated", round: this.studyRoundView(state, client, round) };
     });
   }
   async answerStudyRound(clientId: string, id: string, input: StudyRoundAnswerInput): Promise<StudyRoundMutationResult> {
@@ -1737,22 +1954,33 @@ export abstract class BaseStore implements StudyStore {
       const client = this.client(state, clientId);
       const round = client.studyRounds.find((item) => item.id === id);
       if (!round || round.completedAt || Date.parse(round.expiresAt) <= this.now().getTime()) return { kind: "not-found" };
-      if (round.processedOperationIds.includes(input.operationId)) return { kind: "updated", round: this.studyRoundView(client, round) };
-      if (round.revision !== input.revision || round.queue[0]?.id !== input.taskId) return { kind: "conflict", round: this.studyRoundView(client, round) };
+      if (round.processedOperationIds.includes(input.operationId)) return { kind: "updated", round: this.studyRoundView(state, client, round) };
+      if (round.revision !== input.revision || round.queue[0]?.id !== input.taskId) return { kind: "conflict", round: this.studyRoundView(state, client, round) };
       const task = round.queue[0]!;
       const responseMatches = input.response === "mastered" || (task.exercise === "self-rating"
         ? input.response === "know" || input.response === "vague" || input.response === "unknown"
         : input.response === "correct" || input.response === "incorrect");
-      if (!responseMatches) return { kind: "conflict", round: this.studyRoundView(client, round) };
+      if (!responseMatches) return { kind: "conflict", round: this.studyRoundView(state, client, round) };
       const book = client.wordbooks.find((item) => item.id === round.wordbookId && !item.deletedAt);
       const target = book?.words.find((word) => word.id === task.wordId);
       if (!book || !target) return { kind: "not-found" };
 
+      const previous: StudyRoundUndoEntry["previous"] = {
+        queue: round.queue.map((item) => ({ ...item })),
+        passedTaskKeys: [...round.passedTaskKeys],
+        completedWordIds: [...round.completedWordIds],
+        masteredWordIds: [...round.masteredWordIds],
+        vagueWordIds: [...round.vagueWordIds],
+        unknownWordIds: [...round.unknownWordIds],
+        ...(round.completedAt ? { completedAt: round.completedAt } : {}),
+      };
+      const eventIds: string[] = [];
+      const append = (event: LearningEventInput) => { eventIds.push(this.appendLearningEvent(state, client, book, target, event).id); };
+
       const passed = input.response === "know" || input.response === "correct";
       if (input.response === "mastered") {
-        this.appendLearningEvent(client, book, target, {
-          kind: "mark", wordbookId: book.id, wordId: target.id, level: 4,
-        });
+        // Marked as known: leaves automatic review until restored from word management.
+        append({ kind: "mark", wordbookId: book.id, wordId: target.id, level: 4 });
         round.queue = round.queue.filter((queuedTask) => queuedTask.wordId !== target.id);
         for (const exercise of round.exerciseTypes) {
           const key = roundTaskKey({ wordId: target.id, exercise });
@@ -1768,31 +1996,23 @@ export abstract class BaseStore implements StudyStore {
         if (!round.passedTaskKeys.includes(key)) round.passedTaskKeys.push(key);
       } else if (input.response !== "mastered") {
         const verdict = input.response === "vague" ? "vague" : "unknown";
-        this.appendLearningEvent(
-          client,
-          book,
-          target,
-          round.mode === "new"
-            ? { kind: "new", wordbookId: book.id, wordId: target.id, verdict }
-            : { kind: "flashcard", wordbookId: book.id, wordId: target.id, verdict },
-        );
+        append(round.mode === "new"
+          ? { kind: "new", wordbookId: book.id, wordId: target.id, verdict }
+          : { kind: "flashcard", wordbookId: book.id, wordId: target.id, verdict });
         const collection = verdict === "vague" ? round.vagueWordIds : round.unknownWordIds;
         if (!collection.includes(target.id)) collection.push(target.id);
-        round.queue.push({ ...task, id: randomUUID() });
+        // Re-test soon (after 3-5 other cards) instead of at the far end of the queue.
+        const retry = { ...task, id: randomUUID() };
+        round.queue.splice(Math.min(round.queue.length, retryOffset(retry.id)), 0, retry);
       }
 
       const completed = input.response !== "mastered" && round.exerciseTypes.every((exercise) =>
         round.passedTaskKeys.includes(roundTaskKey({ wordId: target.id, exercise })),
       );
       if (completed && !round.completedWordIds.includes(target.id)) {
-        this.appendLearningEvent(
-          client,
-          book,
-          target,
-          round.mode === "new"
-            ? { kind: "new", wordbookId: book.id, wordId: target.id, verdict: "know" }
-            : { kind: "flashcard", wordbookId: book.id, wordId: target.id, verdict: "know" },
-        );
+        append(round.mode === "new"
+          ? { kind: "new", wordbookId: book.id, wordId: target.id, verdict: "know" }
+          : { kind: "flashcard", wordbookId: book.id, wordId: target.id, verdict: "know" });
         round.completedWordIds.push(target.id);
       }
 
@@ -1805,52 +2025,82 @@ export abstract class BaseStore implements StudyStore {
       round.updatedAt = now.toISOString();
       round.expiresAt = new Date(now.getTime() + STUDY_ROUND_TTL_MS).toISOString();
       if (round.queue.length === 0) round.completedAt = round.updatedAt;
-      return { kind: "updated", round: this.studyRoundView(client, round) };
+      round.undo = [...(round.undo ?? []), { revisionAfter: round.revision, eventIds, previous }].slice(-MAX_ROUND_UNDO);
+      return { kind: "updated", round: this.studyRoundView(state, client, round) };
+    });
+  }
+  async undoStudyRound(clientId: string, id: string, revision: number): Promise<StudyRoundMutationResult> {
+    return await this.mutateClient(clientId, (state) => {
+      const client = this.client(state, clientId);
+      const round = client.studyRounds.find((item) => item.id === id);
+      if (!round || Date.parse(round.expiresAt) <= this.now().getTime()) return { kind: "not-found" };
+      const entry = round.undo?.at(-1);
+      if (round.revision !== revision || !entry || entry.revisionAfter !== round.revision) {
+        return { kind: "conflict", round: this.studyRoundView(state, client, round) };
+      }
+      // Reopening a finished round must not leave two active rounds of the same kind.
+      if (round.completedAt && client.studyRounds.some((other) => other.id !== round.id && !other.completedAt
+        && Date.parse(other.expiresAt) > this.now().getTime()
+        && other.wordbookId === round.wordbookId && other.mode === round.mode && other.scope === round.scope)) {
+        return { kind: "conflict", round: this.studyRoundView(state, client, round) };
+      }
+      const retracted = new Set(entry.eventIds);
+      if (retracted.size) client.events = client.events.filter((event) => !retracted.has(event.id));
+      round.queue = entry.previous.queue.map((task) => ({ ...task }));
+      round.passedTaskKeys = [...entry.previous.passedTaskKeys];
+      round.completedWordIds = [...entry.previous.completedWordIds];
+      round.masteredWordIds = [...entry.previous.masteredWordIds];
+      round.vagueWordIds = [...entry.previous.vagueWordIds];
+      round.unknownWordIds = [...entry.previous.unknownWordIds];
+      if (entry.previous.completedAt) round.completedAt = entry.previous.completedAt; else delete round.completedAt;
+      const now = this.now();
+      round.revision += 1;
+      round.updatedAt = now.toISOString();
+      round.expiresAt = new Date(now.getTime() + STUDY_ROUND_TTL_MS).toISOString();
+      const rest = (round.undo ?? []).slice(0, -1);
+      // The restored round equals the state right after the previous answer, so that entry stays undoable.
+      if (rest.length) rest[rest.length - 1] = { ...rest[rest.length - 1]!, revisionAfter: round.revision };
+      round.undo = rest;
+      return { kind: "updated", round: this.studyRoundView(state, client, round) };
     });
   }
   async recordEvent(clientId: string, input: LearningEventInput): Promise<LearningEvent | null> { return await this.mutateClient(clientId, (state) => {
     const client = this.client(state, clientId); const book = client.wordbooks.find((item) => item.id === input.wordbookId && !item.deletedAt);
     const target = input.wordId ? book?.words.find((word) => word.id === input.wordId) : book?.words.find((word) => word.word === input.word);
     if (!book || !target) return null;
-    return this.appendLearningEvent(client, book, target, input);
+    return this.appendLearningEvent(state, client, book, target, input);
   }); }
   async getDashboard(clientId: string, id: string): Promise<StudyDashboard | null> { return await this.read((state) => {
     const client = this.clientView(state, clientId); const book = client.wordbooks.find((item) => item.id === id && !item.deletedAt); if (!book) return null;
-    const now = this.now(); const today = day(now); const events = client.events.filter((event) => event.wordbookId === id);
-    const schedule = reviewScheduleOf(book);
+    const now = this.now(); const events = client.events.filter((event) => event.wordbookId === id);
+    const fsrs = this.fsrsContextFor(state, client, book);
+    const tz = fsrs.timeZone;
+    const today = learningDayOf(now.getTime(), tz);
+    const dayOf = (event: LearningEvent) => learningDayOf(Date.parse(event.occurredAt), tz);
     const activityEvents = events.filter((event) => event.kind !== "mark" || event.retainedState === undefined);
     // Manual marks are not study effort: excluded from calendar/streak/week and completed tallies,
     // but still surfaced in recentActivity. Internal retention checkpoints stay invisible.
     const studyEvents = activityEvents.filter((event) => event.kind !== "mark");
-    const todayEvents = studyEvents.filter((event) => day(new Date(event.occurredAt)) === today);
-    const ladder = ladderReplay(events, schedule);
-    const afterById = ladder.eventLevels;
+    const todayEvents = studyEvents.filter((event) => dayOf(event) === today);
+    const replay = studyReplay(events, fsrs);
+    const afterById = replay.eventLevels;
+    const states = replay.states;
     const uniqueWords = (items: LearningEvent[], kind?: LearningEvent["kind"]) =>
       new Set(items.filter((event) => !kind || event.kind === kind).map((event) => event.wordId));
-    // Count the first judgment that actually crosses L0 -> L1 so daily progress stays word-based.
-    const completedNew = uniqueWords(todayEvents.filter((event) => event.kind === "new" && afterById.get(event.id) === 1)).size;
-    // The lane is captured at a word's first attempt today. A fuzzy/incorrect attempt can move
-    // its next due time, but the later successful retry still completes the originally due item.
-    const completedLanes = completedReviewLanes(events, schedule, today);
-    const completedReviewIds = new Set([
-      ...completedLanes.protected,
-      ...completedLanes.regular,
-      ...completedLanes.backlog,
-    ]);
-    const completedReview = completedReviewIds.size;
+    // A new word counts on the learning day it first entered memory.
+    const completedNew = book.words.filter((word) => studyStateOf(states, word.id).firstLearnedDay === today).length;
+    const completedLanes = completedReviewLanes(events, fsrs, today);
+    const completedReview = new Set([...completedLanes.protected, ...completedLanes.regular, ...completedLanes.backlog]).size;
     const completedDictation = uniqueWords(todayEvents.filter((event) => event.kind === "dictation" && event.correct)).size;
-    const states = ladder.states; const bookProgress = progressFromStates(book, states); const { levels } = bookProgress;
-    // Availability per contract: 新词学习 from l0, 听写训练 from l2+l3+l4; 复习巩固 is the adaptive DUE count (below).
-    const newAvailable = levels.l0; const dictationAvailable = levels.l2 + levels.l3 + levels.l4;
-    // Every learned rung stays on the expanding review schedule. finalCheckDue is the L3 subset
-    // currently due; a successful dictation at a mature interval can promote it to L4.
+    const bookProgress = progressOfStates(book, states); const { levels } = bookProgress;
+    const newAvailable = levels.l0; const dictationAvailable = levels.l1 + levels.l2 + levels.l3 + levels.l4;
     const reviewBreakdown = { protected: 0, regular: 0, backlog: 0, scheduled: 0 };
     let finalCheckDue = 0;
     for (const word of book.words) {
-      const s = ladderOf(states, word.id);
-      const lane = reviewLane(s, now, schedule);
+      const s = studyStateOf(states, word.id);
+      const lane = studyReviewLane(s, now);
       if (lane) reviewBreakdown[lane] += 1;
-      if (s.level === 3 && reviewDue(s, now, schedule)) finalCheckDue += 1;
+      if (s.level === 3 && lane) finalCheckDue += 1;
     }
     const preferences = preferencesOf(book);
     const remainingBacklog = Math.max(0, preferences.plan.backlogReviews - completedLanes.backlog.size);
@@ -1866,25 +2116,28 @@ export abstract class BaseStore implements StudyStore {
         remainingWords: new Set(round.queue.map((task) => task.wordId)).size,
         updatedAt: round.updatedAt,
       }));
-    const perDay = new Map<string, Set<string>>();
+    const perDay = new Map<number, Set<string>>();
     for (const event of studyEvents) {
-      const key = day(new Date(event.occurredAt)); const words = perDay.get(key) ?? new Set<string>();
+      const key = dayOf(event); const words = perDay.get(key) ?? new Set<string>();
       words.add(event.wordId); perDay.set(key, words);
     }
-    const calendar = Array.from({ length: 7 }, (_, index) => { const date = day(shiftDay(now, index - 6)); const amount = perDay.get(date)?.size ?? 0; return { date, count: amount, active: amount > 0 }; });
-    let streak = 0; for (let offset = 0; offset < 365; offset += 1) { if (!(perDay.get(day(shiftDay(now, -offset)))?.size)) break; streak += 1; }
-    // Same 7 calendar days as the calendar block so both widgets always agree.
-    const weekDays = new Set(calendar.map((item) => item.date));
-    const weekEvents = studyEvents.filter((event) => weekDays.has(day(new Date(event.occurredAt))));
-    const weekNewIds = uniqueWords(weekEvents.filter((event) => event.kind === "new" && afterById.get(event.id) === 1));
+    const calendar = Array.from({ length: 7 }, (_, index) => { const dayIndex = today - 6 + index; const amount = perDay.get(dayIndex)?.size ?? 0; return { date: learningDayKey(dayIndex), count: amount, active: amount > 0 }; });
+    let streak = 0; for (let offset = 0; offset < 365; offset += 1) { if (!(perDay.get(today - offset)?.size)) break; streak += 1; }
+    const weekStart = today - 6;
+    const weekEvents = studyEvents.filter((event) => dayOf(event) >= weekStart && dayOf(event) <= today);
+    const weekNewIds = new Set(book.words.filter((word) => {
+      const first = studyStateOf(states, word.id).firstLearnedDay;
+      return first !== undefined && first >= weekStart && first <= today;
+    }).map((word) => word.id));
     const weekReviewIds = uniqueWords(weekEvents, "flashcard"); const weekDictationIds = uniqueWords(weekEvents.filter((event) => event.kind === "dictation" && event.correct));
     const weekTotalIds = new Set([...weekNewIds, ...weekReviewIds, ...weekDictationIds]);
-    const weekNew = weekNewIds.size; const weekReview = weekReviewIds.size; const weekDictation = weekDictationIds.size;
-    // The 结果 column shows the proficiency a word held right after each study action.
-    // Reverse first so equal-millisecond events retain newest-insertion-first
-    // ordering under JavaScript's stable sort.
+    const wordsById = new Map(book.words.map((word) => [word.id, word]));
+    const wordsByText = new Map(book.words.map((word) => [word.word, word]));
+    const reviewDueTotal = reviewBreakdown.protected + reviewBreakdown.regular + reviewBreakdown.backlog;
+    const wordbook = card(book, events, bookProgress, reviewDueTotal);
+    if (wordbook.studyPreferences) wordbook.studyPreferences = effectiveStudyPreferences(wordbook.studyPreferences);
     return {
-      wordbook: card(book, events, bookProgress),
+      wordbook,
       todayPlan: {
         new: {
           target: Math.max(completedNew, Math.min(preferences.plan.newWords, completedNew + newAvailable)),
@@ -1897,9 +2150,13 @@ export abstract class BaseStore implements StudyStore {
         },
       },
       recentActivity: clone([...activityEvents].reverse().sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).slice(0, 5))
-        .map((event) => ({ ...event, levelAfter: afterById.get(event.id) ?? 0 as WordLevel })),
+        .map((event) => ({
+          ...event,
+          levelAfter: afterById.get(event.id) ?? 0 as WordLevel,
+          ...shortActivityMeaning(wordsById.get(event.wordId) ?? wordsByText.get(event.word)),
+        })),
       calendar,
-      week: { newCount: weekNew, reviewCount: weekReview, dictationCount: weekDictation, total: weekTotalIds.size },
+      week: { newCount: weekNewIds.size, reviewCount: weekReviewIds.size, dictationCount: weekDictationIds.size, total: weekTotalIds.size },
       streakDays: streak,
       reviewBreakdown,
       activeRounds,
@@ -1912,8 +2169,10 @@ export abstract class BaseStore implements StudyStore {
     const client = this.clientView(state, clientId);
     const now = this.now();
     const days = 90 as const;
-    const endDate = day(now);
-    const startDate = day(shiftDay(now, -(days - 1)));
+    const tz = this.fsrsContextFor(state, client).timeZone;
+    const today = learningDayOf(now.getTime(), tz);
+    const endDate = learningDayKey(today);
+    const startDate = learningDayKey(today - (days - 1));
     const wordbooks = client.wordbooks;
     const eventsByBook = eventsByWordbook(client.events);
     const titles = new Map(wordbooks.map((book) => [book.id, book.title]));
@@ -1923,7 +2182,7 @@ export abstract class BaseStore implements StudyStore {
     // retains the same levelAfter semantics as the per-wordbook dashboard.
     for (const [wordbookId, events] of eventsByBook) {
       const book = wordbooks.find((item) => item.id === wordbookId);
-      const replay = ladderReplay(events, reviewScheduleOf(book ?? {}));
+      const replay = studyReplay(events, this.fsrsContextFor(state, client, book));
       for (const [eventId, level] of replay.eventLevels) eventLevels.set(eventId, level);
     }
 
@@ -1932,23 +2191,23 @@ export abstract class BaseStore implements StudyStore {
     let learnedWordCount = 0;
     for (const book of liveWordbooks) {
       const events = eventsByBook.get(book.id) ?? [];
-      const progress = progressFromStates(book, ladderStates(events, reviewScheduleOf(book)));
+      const progress = progressOfStates(book, this.bookStates(state, client, book, events));
       wordCount += book.words.length;
       learnedWordCount += book.words.length - progress.unstudied;
     }
 
-    const perDay = new Map<string, Set<string>>();
+    const perDay = new Map<number, Set<string>>();
     for (const event of client.events) {
       if (event.kind === "mark") continue;
-      const date = day(new Date(event.occurredAt));
-      if (date < startDate || date > endDate) continue;
+      const date = learningDayOf(Date.parse(event.occurredAt), tz);
+      if (date < today - (days - 1) || date > today) continue;
       const words = perDay.get(date) ?? new Set<string>();
       words.add(`${event.wordbookId}\u0000${event.wordId}`);
       perDay.set(date, words);
     }
     const activity = Array.from({ length: days }, (_, index) => {
-      const date = day(shiftDay(now, index - (days - 1)));
-      return { date, count: perDay.get(date)?.size ?? 0 };
+      const dayIndex = today - (days - 1) + index;
+      return { date: learningDayKey(dayIndex), count: perDay.get(dayIndex)?.size ?? 0 };
     });
     let longestStreak = 0;
     let run = 0;
@@ -2276,6 +2535,25 @@ export abstract class BaseStore implements StudyStore {
     return { items: clone(page), ...(nextCursor ? { nextCursor } : {}) };
   }
 
+  /** Learning-day zone, legacy cutover, and legacy ladder used to replay one client's history. */
+  protected fsrsContextFor(state: State, client: ClientData | undefined, book?: Pick<MyWordbook, "reviewSchedule">): FsrsContext {
+    const cutover = state.fsrsCutoverAt ? Date.parse(state.fsrsCutoverAt) : Number.NaN;
+    return {
+      timeZone: resolveTimeZone(client?.studySettings?.timeZone),
+      ...(Number.isFinite(cutover) ? { cutoverAt: cutover } : {}),
+      legacySchedule: reviewScheduleOf(book ?? {}),
+    };
+  }
+  private bookStates(state: State, client: ClientData, book: MyWordbook, events?: LearningEvent[]): Map<string, WordStudyState> {
+    return studyStates(events ?? client.events.filter((event) => event.wordbookId === book.id), this.fsrsContextFor(state, client, book));
+  }
+  private wordbookCard(state: State, client: ClientData, book: MyWordbook, events?: LearningEvent[], now = this.now()): MyWordbookCard {
+    const bookEvents = events ?? client.events.filter((event) => event.wordbookId === book.id);
+    const states = this.bookStates(state, client, book, bookEvents);
+    const result = card(book, bookEvents, progressOfStates(book, states), dueCountOfStates(book, states, now));
+    if (result.studyPreferences) result.studyPreferences = effectiveStudyPreferences(result.studyPreferences);
+    return result;
+  }
   private client(state: State, id: string): ClientData {
     if (!Object.hasOwn(state.clients, id)) state.clients[id] = defaultClient();
     return state.clients[id]!;
@@ -2285,16 +2563,22 @@ export abstract class BaseStore implements StudyStore {
     return Object.hasOwn(state.clients, id) ? state.clients[id]! : defaultClient();
   }
   private appendLearningEvent(
+    state: State,
     client: ClientData,
     book: MyWordbook,
     target: WordbookWord,
     input: LearningEventInput,
   ): LearningEvent {
     const now = this.now();
+    const bookOf = (wordbookId: string) => client.wordbooks.find((candidate) => candidate.id === wordbookId);
     client.events = compactLearningEvents(
       client.events,
       now.getTime() - RETENTION_MS,
-      (wordbookId) => reviewScheduleOf(client.wordbooks.find((candidate) => candidate.id === wordbookId) ?? {}),
+      (wordbookId) => reviewScheduleOf(bookOf(wordbookId) ?? {}),
+      (bucket) => {
+        const context = this.fsrsContextFor(state, client, bookOf(bucket[0]!.wordbookId));
+        return { fsrs: retainedFsrsState(replayFsrs(bucket, context), context.timeZone) };
+      },
     );
     const common = {
       wordbookId: book.id,

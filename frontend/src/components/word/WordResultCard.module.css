@@ -37,7 +37,7 @@
   white-space: nowrap;
 }
 
-@media (max-width: 480px) {
+@media (max-width: 640px) {
   .card {
     min-width: 0;
     max-width: 100%;
@@ -48,5 +48,10 @@
 
   .headerActions {
     width: 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 0.6rem;
+    margin-left: 0;
   }
 }

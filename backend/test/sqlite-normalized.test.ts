@@ -641,7 +641,8 @@ test("SQLite indexed round selection preserves protected, backlog, and ahead sem
   const tieredPreferences = selfRatingPreferences(0);
   tieredPreferences.plan.backlogReviews = 1;
   await store.updateMyWordbook(CLIENT, book.id, { studyPreferences: tieredPreferences });
-  now = new Date("2026-01-20T08:00:00.000Z");
+  // "recent" (three-day first interval) is due today; the Jan 1 words are long overdue.
+  now = new Date("2026-01-21T08:00:00.000Z");
 
   const standard = await store.startStudyRound(CLIENT, { wordbookId: book.id, mode: "review", scope: "standard" });
   assert.deepEqual(standard?.round.wordIds, [words[3]!.id, words[0]!.id]);
@@ -657,12 +658,17 @@ test("SQLite indexed round selection preserves protected, backlog, and ahead sem
   for (const word of futureWords) {
     await store.recordEvent(CLIENT, { kind: "new", wordbookId: futureBook.id, wordId: word.id, verdict: "know" });
   }
+  // Words rated today would not move if reviewed again today, so ahead-review leaves them out...
+  const sameDay = await store.startStudyRound(CLIENT, { wordbookId: futureBook.id, mode: "review", scope: "ahead" });
+  assert.deepEqual(sameDay?.round.wordIds ?? [], []);
+  // ...and offers them the next learning day, before they are due.
+  now = new Date("2026-01-02T12:00:00.000Z");
   const ahead = await store.startStudyRound(CLIENT, { wordbookId: futureBook.id, mode: "review", scope: "ahead" });
   assert.deepEqual(ahead?.round.wordIds, futureWords.map((word) => word.id));
   store.close();
 });
 
-test("changing a review schedule recomputes the indexed study-state projection", async (t) => {
+test("a review schedule change keeps the legacy ladder columns current without moving FSRS due dates", async (t) => {
   const files = await fixture(t);
   let now = new Date("2026-02-01T08:00:00.000Z");
   const store = new SqliteStudyStore(files.databaseFile, { now: () => new Date(now) });
@@ -670,20 +676,16 @@ test("changing a review schedule recomputes the indexed study-state projection",
   const word = (await store.listWords(CLIENT, book.id))![0]!;
   await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: word.id, verdict: "know" });
   const db = new Database(files.databaseFile, { readonly: true });
-  assert.equal(
-    (db.prepare("SELECT next_review_at FROM study_states WHERE client_id = ? AND wordbook_word_id = ?").get(CLIENT, word.id) as { next_review_at: string }).next_review_at,
-    "2026-02-02T08:00:00.000Z",
-  );
+  const row = () => db.prepare("SELECT next_review_at, fsrs_due, fsrs_level FROM study_states WHERE client_id = ? AND wordbook_word_id = ?").get(CLIENT, word.id) as { next_review_at: string; fsrs_due: string; fsrs_level: number };
+  // Old columns keep the ladder meaning so a rolled-back release reads them unchanged.
+  assert.deepEqual(row(), { next_review_at: "2026-02-02T08:00:00.000Z", fsrs_due: "2026-02-03T20:00:00.000Z", fsrs_level: 1 });
   await store.updateMyWordbook(CLIENT, book.id, {
     reviewSchedule: { learningDays: 10, familiarDays: 20, masteredDays: 30, expertDays: 40, lapseDays: 1, maxDays: 60 },
   });
-  assert.equal(
-    (db.prepare("SELECT next_review_at FROM study_states WHERE client_id = ? AND wordbook_word_id = ?").get(CLIENT, word.id) as { next_review_at: string }).next_review_at,
-    "2026-02-11T08:00:00.000Z",
-  );
-  now = new Date("2026-02-05T08:00:00.000Z");
+  assert.deepEqual(row(), { next_review_at: "2026-02-11T08:00:00.000Z", fsrs_due: "2026-02-03T20:00:00.000Z", fsrs_level: 1 });
+  now = new Date("2026-02-03T08:00:00.000Z");
   assert.deepEqual((await store.startStudyRound(CLIENT, { wordbookId: book.id, mode: "review" }))?.round.wordIds, []);
-  now = new Date("2026-02-12T08:00:00.000Z");
+  now = new Date("2026-02-04T08:00:00.000Z");
   assert.deepEqual((await store.startStudyRound(CLIENT, { wordbookId: book.id, mode: "review" }))?.round.wordIds, [word.id]);
   db.close();
   store.close();

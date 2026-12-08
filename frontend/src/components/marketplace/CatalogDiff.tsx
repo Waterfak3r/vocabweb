@@ -1,3 +1,4 @@
+import '../../styles/collaboration.css'
 import type { ReactNode } from 'react'
 import type { CatalogDiffStats, CatalogWordChange } from '../../data/workspaceApi'
 import type { WordEntry } from '../../domain/types'

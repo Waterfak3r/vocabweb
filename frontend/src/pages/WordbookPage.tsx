@@ -1,19 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import '../styles/workspace.css'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { Button } from '../components/ui/Button'
+import { ConfirmDialog } from '../components/ui/ActionDialog'
 import { EmptyState } from '../components/ui/EmptyState'
-import { ContributionSubmitDialog } from '../components/marketplace/ContributionSubmitDialog'
-import { PublishWordbookDialog } from '../components/marketplace/PublishWordbookDialog'
 import { findPublishedUploadForWordbook } from '../components/marketplace/publishWordbook'
 import { DictationPrompt } from '../components/word/DictationPrompt'
 import { DictationSummary } from '../components/word/DictationSummary'
-import { ImportWordbookDialog } from '../components/word/ImportWordbookDialog'
 import { ShortcutHint } from '../components/word/ShortcutHint'
-import {
-  WordManagerDialog,
-  type WordManagerLevelFilter,
-  type WordbookWordPatch,
+import type {
+  WordManagerLevelFilter,
+  WordbookWordPatch,
 } from '../components/wordbook/WordManagerDialog'
+
+const ContributionSubmitDialog = lazy(() =>
+  import('../components/marketplace/ContributionSubmitDialog').then((m) => ({ default: m.ContributionSubmitDialog })),
+)
+const PublishWordbookDialog = lazy(() =>
+  import('../components/marketplace/PublishWordbookDialog').then((m) => ({ default: m.PublishWordbookDialog })),
+)
+const ImportWordbookDialog = lazy(() =>
+  import('../components/word/ImportWordbookDialog').then((m) => ({ default: m.ImportWordbookDialog })),
+)
+const WordManagerDialog = lazy(() =>
+  import('../components/wordbook/WordManagerDialog').then((m) => ({ default: m.WordManagerDialog })),
+)
 import {
   getWorkspaceApi,
   type BatchWordAction,
@@ -25,10 +36,14 @@ import {
   type WordbookProgress,
 } from '../data/workspaceApi'
 import {
+  DEFAULT_DICTATION_STREAK,
+  DEFAULT_GROUP_SIZE,
   DEFAULT_STUDY_PREFERENCES,
+  dictationStreakOf,
   readStudyPreferences,
   writeStudyPreferences,
   type DictationDisplayPreferences,
+  type DictationStreak,
   type FlashcardDisplayPreferences,
   type StudyExerciseType,
   type StudyModeKey,
@@ -66,20 +81,17 @@ import {
 } from '../data/wordbookStudyCache'
 import { useModalDialog } from '../hooks/useModalDialog'
 import {
-  DEFAULT_REVIEW_SCHEDULE,
-  isDefaultReviewSchedule,
   isReviewDue,
   levelOf,
-  parseReviewSchedule,
+  localLearningDay,
   reviewPriority,
-  sameReviewSchedule,
   type ReviewSchedule,
   type ReviewScheduleEntry,
 } from '../data/reviewSchedule'
 import { dailyNewPlan, isDailyPlanComplete, remainingPlanWords, studyPlanActionLabel } from '../data/studyPlan'
 import { firstAvailableMeaning } from '../domain/meaningSelection'
 import type { WordbookItem } from '../domain/types'
-import { useDictationSession } from '../features/dictation/useDictationSession'
+import { dictationProgressKey, useDictationSession } from '../features/dictation/useDictationSession'
 import { SyncedFlashcardRound } from '../features/flashcards/SyncedFlashcardRound'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useAuth } from '../hooks/useAuth'
@@ -141,6 +153,15 @@ const WORD_LEVEL_STATS = [
   { level: 4, key: 'l4', label: '精通' },
 ] as const
 
+function browserTimeZone(): string | undefined {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return zone && zone !== 'UTC' && zone !== 'Etc/Unknown' ? zone : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function formatActivityTime(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '暂无' : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
@@ -180,11 +201,13 @@ function toRecentStudyRows(
   return activities.slice(0, 5).map((activity) => {
     const entry = entriesByWord.get(activity.word)
     const meaning = entry ? firstAvailableMeaning(entry) : undefined
+    const pos = meaning?.pos || activity.pos
+    const definition = meaning?.definition || activity.definition
     return {
       id: activity.id,
       word: activity.word,
-      pos: meaning?.pos || (entriesLoaded ? '暂无' : '待加载'),
-      definition: meaning?.definition || (entriesLoaded ? '暂无' : '开始学习后显示释义'),
+      pos: pos || (entriesLoaded || definition ? '暂无' : '待加载'),
+      definition: definition || (entriesLoaded ? '暂无' : '开始学习后显示释义'),
       ...activityResult(activity),
       time: formatActivityTime(activity.occurredAt),
     }
@@ -205,9 +228,13 @@ function deriveStudyEntries(entries: WorkspaceEntry[], reviewSchedule: ReviewSch
   const isReviewLevel = (entry: WorkspaceEntry) => levelOf(entry) > 0
   const byReviewPriority = (left: WorkspaceEntry, right: WorkspaceEntry) => reviewPriority(left, reviewSchedule) - reviewPriority(right, reviewSchedule)
   const reviewDueEntries = entries.filter((entry) => isReviewDue(entry, reviewNow, reviewSchedule)).sort(byReviewPriority)
-  const reviewAheadEntries = entries.filter((entry) => isReviewLevel(entry) && !isReviewDue(entry, reviewNow, reviewSchedule)).sort(byReviewPriority)
+  // Words touched today would not move if reviewed again today; the server leaves them out too.
+  const today = localLearningDay(reviewNow.getTime())
+  const touchedToday = (entry: WorkspaceEntry) => Boolean(entry.lastStudiedAt) && localLearningDay(Date.parse(entry.lastStudiedAt!)) === today
+  const reviewAheadEntries = entries.filter((entry) => isReviewLevel(entry) && !entry.suspended && !isReviewDue(entry, reviewNow, reviewSchedule) && !touchedToday(entry)).sort(byReviewPriority)
+  // Dictation is optional spelling practice for any learned word.
   const dictationEntries = entries
-    .filter((entry) => levelOf(entry) >= 2)
+    .filter((entry) => levelOf(entry) >= 1)
     .sort((left, right) => {
       const dueOrder = Number(isReviewDue(right, reviewNow, reviewSchedule)) - Number(isReviewDue(left, reviewNow, reviewSchedule))
       return dueOrder || reviewPriority(left, reviewSchedule) - reviewPriority(right, reviewSchedule)
@@ -325,6 +352,7 @@ export function WordbookPage() {
   useDocumentTitle('我的单词本')
   const [searchParams, setSearchParams] = useSearchParams()
   const resumeImportDraftId = searchParams.get(IMPORT_DRAFT_QUERY_PARAM)?.trim() || undefined
+  const deepLinkMode = searchParams.get('mode')?.trim() || undefined
   const { user, loading: authLoading } = useAuth()
   const [books, setBooks] = useState<WorkspaceBook[]>([])
   const [favoriteCatalog, setFavoriteCatalog] = useState<CatalogWordbook[]>([])
@@ -347,6 +375,8 @@ export function WordbookPage() {
   const [showImporter, setShowImporter] = useState(false)
   const [importTargetId, setImportTargetId] = useState<string | undefined>()
   const [recycleCandidate, setRecycleCandidate] = useState<WorkspaceBook | null>(null)
+  const [purgeCandidate, setPurgeCandidate] = useState<WorkspaceBook | null>(null)
+  const [purgeBusy, setPurgeBusy] = useState(false)
   const [showWordManager, setShowWordManager] = useState(false)
   const [wordManagerLevel, setWordManagerLevel] = useState<WordManagerLevelFilter>('all')
   const [contributionBookId, setContributionBookId] = useState<string | null>(null)
@@ -456,7 +486,7 @@ export function WordbookPage() {
   }, [api])
 
   const syncGlobalSettings = useCallback((
-    input: { shortcuts?: StudyShortcutPreferences; pronunciation?: PronunciationPreferences },
+    input: { shortcuts?: StudyShortcutPreferences; pronunciation?: PronunciationPreferences; timeZone?: string },
     reportFailure = true,
   ) => {
     if (!api) return
@@ -486,9 +516,14 @@ export function WordbookPage() {
           syncGlobalSettings({
             shortcuts: readStudyShortcuts(),
             pronunciation: readPronunciationPreferences(),
+            ...(browserTimeZone() ? { timeZone: browserTimeZone() } : {}),
           }, false)
           return
         }
+        // The learning day starts at 04:00 in the account's zone. Record it once from the
+        // first browser that reports one; later devices do not keep moving the boundary.
+        const zone = browserTimeZone()
+        if (!settings.timeZone && zone) syncGlobalSettings({ timeZone: zone }, false)
         // Do not let a slow initial GET undo a setting the user just changed.
         if (globalSettingsGeneration.current !== generation) return
         setShortcuts(writeStudyShortcuts(settings.shortcuts))
@@ -687,7 +722,7 @@ export function WordbookPage() {
       : Promise.resolve()
 
     await Promise.all([dashboardTask, wordsTask])
-    if (dashboardRequest.current !== requestId) return false
+    if (dashboardRequest.current !== requestId) return !dashboardFailed && !wordsFailed
     if (dashboardFailed || wordsFailed) {
       setNotice(dashboardFailed && wordsFailed
         ? '词本详情加载失败，请稍后重试。'
@@ -800,21 +835,6 @@ export function WordbookPage() {
     syncBookPreferences(selectedBook.id, next)
   }
 
-  async function saveReviewSchedule(next: ReviewSchedule): Promise<boolean> {
-    if (!api || !selectedBook) return false
-    try {
-      await api.updateMyWordbook(selectedBook.id, { reviewSchedule: next })
-      invalidateFullEntries(selectedBook.id)
-      await refreshMyWordbooks(selectedBook.id)
-      await refreshSelectedBook(undefined, 'dashboard')
-      setNotice(isDefaultReviewSchedule(next) ? '已恢复默认遗忘曲线。' : '自定义复习方案已保存。')
-      return true
-    } catch {
-      setNotice('复习方案保存失败，请稍后重试。')
-      return false
-    }
-  }
-
   function saveShortcuts(next: StudyShortcutPreferences) {
     const normalized = writeStudyShortcuts(next)
     globalSettingsGeneration.current += 1
@@ -884,13 +904,48 @@ export function WordbookPage() {
     }
   }
 
+  useEffect(() => {
+    if (loading || (deepLinkMode !== 'flashcards' && deepLinkMode !== 'dictation')) return
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current)
+      next.delete('mode')
+      return next
+    }, { replace: true })
+
+    if (!selectedBook) {
+      setNotice(`请先创建或从单词广场加入一个单词本，再开始${deepLinkMode === 'dictation' ? '听写训练' : '单词卡学习'}。`)
+      return
+    }
+    if (deepLinkMode === 'flashcards') {
+      const nextMode: StudyMode = selectedBook.progress.unstudied > 0 ? 'new' : 'review'
+      studyProgressCommittedRef.current = false
+      setStudyScope('standard')
+      setStudyMode(nextMode)
+      return
+    }
+
+    const bookSnapshot = selectedBook
+    const wordbookId = bookSnapshot.id
+    void ensureFullEntries(wordbookId)
+      .then((entries) => {
+        if (!entries || selectedBookIdRef.current !== wordbookId) return
+        const derived = deriveStudyEntries(entries, bookSnapshot.reviewSchedule)
+        if (derived.dictationEntries.length === 0) {
+          setNotice('当前词本暂无可用于听写训练的单词，请先学习一些单词。')
+          return
+        }
+        studyProgressCommittedRef.current = false
+        setStudyScope('standard')
+        setStudyMode('dictation')
+      })
+      .catch(() => undefined)
+  }, [deepLinkMode, ensureFullEntries, loading, selectedBook, setSearchParams])
+
   async function finishImport(created: MyWordbook) {
     const existed = books.some((book) => book.id === created.id)
     selectedBookIdRef.current = created.id
-    const [listSynced, detailSynced] = await Promise.all([
-      refreshMyWordbooks(created.id),
-      refreshSelectedBook(created.id, 'all'),
-    ])
+    const listSynced = await refreshMyWordbooks(created.id)
+    const detailSynced = await refreshSelectedBook(created.id, 'all')
     setNotice(listSynced && detailSynced
       ? existed ? `已更新「${created.title}」。` : `已创建「${created.title}」。`
       : `已保存「${created.title}」，部分统计同步失败，请稍后重试。`)
@@ -932,7 +987,7 @@ export function WordbookPage() {
       refreshSelectedBook(selectedBook.id, 'dashboard'),
       refreshMyWordbooks(selectedBook.id),
     ])
-    const label = action === 'refresh-meanings' ? '释义更新' : action === 'mark-mastered' ? '批量标熟' : '批量删除'
+    const label = action === 'refresh-meanings' ? '释义更新' : action === 'mark-mastered' ? '批量标熟' : action === 'restore-review' ? '恢复复习' : '批量删除'
     setNotice(detailsSynced && listSynced
       ? `${label}完成：成功 ${result.succeededIds.length} 个${result.failed.length ? `，失败 ${result.failed.length} 个` : ''}。`
       : `${label}已完成，但最新统计同步失败，请稍后重试。`)
@@ -982,16 +1037,26 @@ export function WordbookPage() {
     }
   }
 
-  async function purgeBook(book: WorkspaceBook) {
+  function purgeBook(book: WorkspaceBook) {
     if (!api) return
-    if (!window.confirm(`彻底删除「${book.title}」？词本和它的学习记录将无法恢复。`)) return
+    setPurgeCandidate(book)
+  }
+
+  async function confirmPurgeBook() {
+    if (!api || !purgeCandidate) return
+    const target = purgeCandidate
+    setPurgeBusy(true)
     try {
-      await api.purgeMyWordbook(book.id)
-      invalidateWordbookStudyCache(cacheClientId, book.id)
-      setRemoteTrash((items) => items.filter((item) => item.id !== book.id))
+      await api.purgeMyWordbook(target.id)
+      invalidateWordbookStudyCache(cacheClientId, target.id)
+      setRemoteTrash((items) => items.filter((item) => item.id !== target.id))
+      setPurgeCandidate(null)
       setNotice('词本已彻底删除。')
     } catch {
+      setPurgeCandidate(null)
       setNotice('彻底删除失败，请稍后重试。')
+    } finally {
+      setPurgeBusy(false)
     }
   }
 
@@ -1016,12 +1081,14 @@ export function WordbookPage() {
   }
 
   const publishDialog = publishTarget ? (
-    <PublishWordbookDialog
-      target={publishTarget}
-      isLoggedIn={Boolean(user)}
-      onClose={() => setPublishTarget(null)}
-      onFinished={(message) => { void finishCatalogUpdate(message) }}
-    />
+    <Suspense fallback={null}>
+      <PublishWordbookDialog
+        target={publishTarget}
+        isLoggedIn={Boolean(user)}
+        onClose={() => setPublishTarget(null)}
+        onFinished={(message) => { void finishCatalogUpdate(message) }}
+      />
+    </Suspense>
   ) : null
 
   function selectWorkspaceBook(id: string) {
@@ -1069,7 +1136,37 @@ export function WordbookPage() {
   )
 
   if (loading) {
-    return <section className="workspace-empty-page" aria-labelledby="workspace-loading-title"><h1 id="workspace-loading-title" className="workspace-visually-hidden">我的单词本</h1><EmptyState title="正在加载单词本" body="正在从后端读取你的词本与学习数据。" /></section>
+    return (
+      <section className="workspace-page workspace-page-loading" aria-busy="true" aria-labelledby="workspace-loading-title">
+        <h1 id="workspace-loading-title" className="workspace-visually-hidden">我的单词本</h1>
+        <aside className="workspace-sidebar" aria-hidden="true">
+          <span className="workspace-skeleton-block" style={{ height: '2.75rem' }} />
+          <span className="workspace-skeleton-block" style={{ height: '1.2rem', width: '60%', marginTop: '1rem' }} />
+          <span className="workspace-skeleton-block" style={{ height: '3.6rem' }} />
+          <span className="workspace-skeleton-block" style={{ height: '3.6rem' }} />
+        </aside>
+        <div className="workspace-main">
+          <section className="workspace-overview" role="status" aria-live="polite">
+            <span className="workspace-visually-hidden">正在从后端读取你的词本与学习数据。</span>
+            <span className="workspace-skeleton-block" style={{ height: '2.2rem', width: '48%' }} aria-hidden="true" />
+            <span className="workspace-skeleton-block" style={{ height: '1rem', width: '72%' }} aria-hidden="true" />
+            <span className="workspace-skeleton-block" style={{ height: '.6rem', width: '100%', marginTop: '.6rem' }} aria-hidden="true" />
+          </section>
+          <section className="workspace-plan" aria-hidden="true">
+            <span className="workspace-skeleton-block" style={{ height: '1.4rem', width: '32%', marginBottom: '1rem' }} />
+            <div className="plan-cards">
+              <span className="workspace-skeleton-block" style={{ height: '10rem' }} />
+              <span className="workspace-skeleton-block" style={{ height: '10rem' }} />
+              <span className="workspace-skeleton-block" style={{ height: '10rem' }} />
+            </div>
+          </section>
+        </div>
+        <aside className="workspace-rail" aria-hidden="true">
+          <section className="quick-actions"><span className="workspace-skeleton-block" style={{ height: '9rem' }} /></section>
+          <section className="workspace-data"><span className="workspace-skeleton-block" style={{ height: '8rem', gridColumn: '1 / -1' }} /></section>
+        </aside>
+      </section>
+    )
   }
 
   if (!selectedBook) {
@@ -1079,15 +1176,27 @@ export function WordbookPage() {
         {workspaceSidebar}
         <div ref={workspaceMainRef} className="workspace-main"><section className="workspace-empty-page"><EmptyState title="还没有可用的学习词本" body={notice || '你仍可浏览左侧收藏和上传；选择“加入词本”后即可开始学习。'} action={<Button onClick={createBook}>创建单词本</Button>} /></section></div>
       </section>
-      <ImportWordbookDialog
-        key="wordbook-importer"
-        open={showImporter}
-        api={api}
-        onClose={closeImporter}
-        onCreated={(created) => { void finishImport(created) }}
-        initialDraftId={resumeImportDraftId}
-      />
+      {showImporter && <Suspense fallback={null}>
+        <ImportWordbookDialog
+          key="wordbook-importer"
+          open={showImporter}
+          api={api}
+          onClose={closeImporter}
+          onCreated={(created) => { void finishImport(created) }}
+          initialDraftId={resumeImportDraftId}
+        />
+      </Suspense>}
       {publishDialog}
+      <ConfirmDialog
+        open={purgeCandidate !== null}
+        title={purgeCandidate ? `彻底删除「${purgeCandidate.title}」？` : '彻底删除词本？'}
+        body="词本和它的学习记录将被永久清除，无法恢复。"
+        confirmLabel="彻底删除"
+        tone="danger"
+        busy={purgeBusy}
+        onConfirm={() => { void confirmPurgeBook() }}
+        onCancel={() => setPurgeCandidate(null)}
+      />
     </>
   }
 
@@ -1103,9 +1212,8 @@ export function WordbookPage() {
   const completedNew = currentDashboard?.todayPlan.new.completed ?? 0
   const completedReview = currentDashboard?.todayPlan.review.completed ?? 0
   const completedDictation = currentDashboard?.todayPlan.dictation.completed ?? 0
-  // 听写训练 draws from L2+ only (must be 熟悉 before spelling), matching its deck
-  // and the backend's dictationAvailable = l2 + l3 + l4.
-  const dictationEligibleCount = progress.levels.l2 + progress.levels.l3 + progress.levels.l4
+  // 听写训练 draws from every learned word, matching the backend's dictationAvailable.
+  const dictationEligibleCount = progress.levels.l1 + progress.levels.l2 + progress.levels.l3 + progress.levels.l4
   // Adaptive review includes every learned rung, orders the most overdue first, and keeps
   // not-yet-due words in the optional 提前复习 deck.
   const reviewSchedule = activeBook.reviewSchedule
@@ -1147,15 +1255,11 @@ export function WordbookPage() {
   }
   const newPlanComplete = isDailyPlanComplete(planCounts.new, completedNew)
   const reviewPlanComplete = isDailyPlanComplete(planCounts.review, completedReview)
-  // Due L3 words are prioritized by the dictation deck; a mature successful check promotes them.
-  const finalCheckDue = currentDashboard?.finalCheckDue ?? 0
-  const dictationDetail = finalCheckDue > 0
-    ? `听音拼写，检测掌握 · ${finalCheckDue} 词到期可冲刺精通`
-    : '听音拼写，检测掌握'
+  const dictationDetail = '可选的拼写练习，不影响复习安排'
   const timelyReviewCount = reviewBreakdown
     ? reviewBreakdown.protected + reviewBreakdown.regular
     : reviewDueCount
-  const reviewDetail = [isDefaultReviewSchedule(reviewSchedule) ? '分层遗忘曲线' : '自定义分层曲线']
+  const reviewDetail = ['按记忆模型安排']
     .concat(timelyReviewCount > 0 ? [`优先复习 ${timelyReviewCount} 词`] : [])
     .concat(backlogCount > 0 ? [`历史积压 ${backlogCount} 词`] : [])
     .join(' · ')
@@ -1281,7 +1385,6 @@ export function WordbookPage() {
             </div>
           </div>
           <div className="overview-actions">
-            <button type="button" className="overview-plan-settings" onClick={() => setSettingsSection('plan')}><WorkspaceIcon name="settings" />学习计划</button>
             <button type="button" disabled={!wordCount || !api} onClick={(event) => openWordManager('all', event.currentTarget)}><WorkspaceIcon name="edit" />浏览词条</button>
             {selectedBook.sourceCatalogId && <button type="button" disabled={authLoading} onClick={() => { if (!user) { setNotice('请先通过页头账号入口登录，再提交改进。'); return } setContributionBookId(selectedBook.id) }}><WorkspaceIcon name="edit" />提交改进</button>}
             {publishedUpload && <button type="button" disabled={authLoading} onClick={() => openCatalogUpdate(publishedUpload)}><WorkspaceIcon name="repeat" />更新广场快照</button>}
@@ -1292,7 +1395,7 @@ export function WordbookPage() {
         </section>
 
         <section className="workspace-plan">
-          <header><h2>今日学习计划</h2><span><button type="button" onClick={() => setSettingsSection('pronunciation')}><WorkspaceIcon name="headphones" />发音</button><button type="button" onClick={() => setSettingsSection('shortcuts')}><WorkspaceIcon name="settings" />快捷键</button><button type="button" onClick={() => setSettingsSection('plan')}><WorkspaceIcon name="settings" />调整计划</button></span></header>
+          <header><h2>今日学习计划</h2><span><button type="button" className="study-settings-entry" onClick={() => setSettingsSection('plan')}><WorkspaceIcon name="settings" />学习设置</button></span></header>
           <div className="plan-cards">
             <PlanCard
               icon="book"
@@ -1308,7 +1411,6 @@ export function WordbookPage() {
               button="开始学习"
               completedActionLabel="提前学习"
               onClick={() => { void openStudy('new', newPlanComplete ? 'ahead' : 'standard') }}
-              onSettings={() => setSettingsSection('new')}
               extraActions={!newPlanComplete && activeAheadNew
                 ? [{ label: `继续提前学习（${activeAheadNew.remainingWords}）`, onClick: () => { void openStudy('new', 'ahead') } }]
                 : []}
@@ -1327,7 +1429,6 @@ export function WordbookPage() {
               button="开始复习"
               completedActionLabel="提前复习"
               onClick={() => openStudy('review', reviewPlanComplete ? 'ahead' : 'standard')}
-              onSettings={() => setSettingsSection('review')}
               extraActions={[
                 ...(backlogCount > 0 || activeBacklogReview
                   ? [{ label: activeBacklogReview ? `继续清理积压（${activeBacklogReview.remainingWords}）` : `清理积压（${backlogCount}）`, onClick: () => { void openStudy('review', 'backlog') } }]
@@ -1337,7 +1438,7 @@ export function WordbookPage() {
                   : []),
               ]}
             />
-            <PlanCard icon="headphones" title="听写训练" count={planCounts.dictation} available={entriesLoaded ? entriesForMode('dictation').length : Math.min(dictationEligibleCount, preferences.plan.dictation)} loading={fullEntriesLoading} completed={completedDictation} detail={dictationDetail} button="开始听写" onClick={() => { void openStudy('dictation') }} onSettings={() => setSettingsSection('dictation')} />
+            <PlanCard icon="headphones" title="听写训练" count={planCounts.dictation} available={entriesLoaded ? entriesForMode('dictation').length : Math.min(dictationEligibleCount, preferences.plan.dictation)} loading={fullEntriesLoading} completed={completedDictation} detail={dictationDetail} button="开始听写" onClick={() => { void openStudy('dictation') }} />
           </div>
         </section>
 
@@ -1353,8 +1454,7 @@ export function WordbookPage() {
         </div>
       </div>
 
-      <aside className="workspace-rail" aria-label="快捷功能和学习数据">
-        <section className="quick-actions"><h2>快捷功能</h2><QuickAction icon="book" title="单词学习" detail="认识新词，理解含义" disabled={fullEntriesLoading} onClick={() => { void openStudy('new') }} /><QuickAction icon="repeat" title="复习巩固" detail="复习旧词，加深记忆" disabled={fullEntriesLoading} onClick={() => { void openStudy('review') }} /><QuickAction icon="headphones" title="听写训练" detail="听音拼写，强化记忆" disabled={fullEntriesLoading} onClick={() => { void openStudy('dictation') }} /></section>
+      <aside className="workspace-rail" aria-label="学习数据">
         <WeeklyStudyData week={currentDashboard?.week} loading={dashboardLoading} />
         <StudyStreak days={currentDashboard?.streakDays} loading={dashboardLoading} />
       </aside>
@@ -1363,8 +1463,6 @@ export function WordbookPage() {
         preferences={preferences}
         wordCount={wordCount}
         onChange={savePreferences}
-        reviewSchedule={reviewSchedule}
-        onReviewScheduleSave={saveReviewSchedule}
         shortcuts={shortcuts}
         onShortcutsChange={saveShortcuts}
         pronunciationPreferences={pronunciationPreferences}
@@ -1374,6 +1472,7 @@ export function WordbookPage() {
       {studyMode && <StudySessionDialog
         key={`${studyMode}-${studyScope}`}
         book={{ ...activeBook, entries: studyMode === 'dictation' ? entriesForMode(studyMode) : activeBook.entries }}
+        dictationPool={dictationEntries}
         mode={studyMode}
         scope={studyMode === 'dictation' ? 'standard' : studyScope}
         preferences={preferences.modes[studyMode]}
@@ -1383,19 +1482,21 @@ export function WordbookPage() {
         onProgressCommitted={scheduleStudyProgressRefresh}
         onClose={() => void exitStudy()}
       />}
-      <ImportWordbookDialog
-        key="wordbook-importer"
-        open={showImporter}
-        api={api}
-        onClose={closeImporter}
-        onCreated={(created) => { void finishImport(created) }}
-        initialDraftId={resumeImportDraftId}
-        initialTitle={importTargetId ? selectedBook.title : ''}
-        initialDescription={importTargetId ? selectedBook.description : ''}
-        initialCategory={importTargetId ? selectedBook.category : ''}
-        targetWordbookId={importTargetId}
-        targetWords={importTargetId ? activeBook.entries.map((entry) => entry.word) : []}
-      />
+      {showImporter && <Suspense fallback={null}>
+        <ImportWordbookDialog
+          key="wordbook-importer"
+          open={showImporter}
+          api={api}
+          onClose={closeImporter}
+          onCreated={(created) => { void finishImport(created) }}
+          initialDraftId={resumeImportDraftId}
+          initialTitle={importTargetId ? selectedBook.title : ''}
+          initialDescription={importTargetId ? selectedBook.description : ''}
+          initialCategory={importTargetId ? selectedBook.category : ''}
+          targetWordbookId={importTargetId}
+          targetWords={importTargetId ? activeBook.entries.map((entry) => entry.word) : []}
+        />
+      </Suspense>}
       {recycleCandidate && <div className="workspace-modal-backdrop" role="presentation" onMouseDown={() => setRecycleCandidate(null)}>
         <section ref={recycleDialogRef} className="recycle-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="recycle-confirm-title" aria-describedby="recycle-confirm-body" tabIndex={-1} onMouseDown={(event) => event.stopPropagation()}>
           <h2 id="recycle-confirm-title">移入回收站？</h2>
@@ -1403,28 +1504,42 @@ export function WordbookPage() {
           <div><Button variant="secondary" autoFocus onClick={() => setRecycleCandidate(null)}>取消</Button><Button onClick={() => void confirmMoveToRecycle()}>确认移入</Button></div>
         </section>
       </div>}
-      {contributionBookId && <ContributionSubmitDialog
-        wordbookId={contributionBookId}
-        onClose={() => setContributionBookId(null)}
-        onSubmitted={(contribution) => {
-          setContributionBookId(null)
-          setNotice(`改进建议「${contribution.title}」已提交，发布者可在协作收件箱审核。`)
-        }}
-      />}
-      {showWordManager && <WordManagerDialog
-        api={api}
-        wordbookId={selectedBook.id}
-        title={selectedBook.title}
-        totalWords={wordCount}
-        initialLevel={wordManagerLevel}
-        saving={wordSaving}
-        returnFocus={wordManagerReturnFocusRef.current}
-        onClose={() => setShowWordManager(false)}
-        onSave={saveManagedWord}
-        onMarkKnown={markManagedWordKnown}
-        onBatch={batchManagedWords}
-      />}
+      {contributionBookId && <Suspense fallback={null}>
+        <ContributionSubmitDialog
+          wordbookId={contributionBookId}
+          onClose={() => setContributionBookId(null)}
+          onSubmitted={(contribution) => {
+            setContributionBookId(null)
+            setNotice(`改进建议「${contribution.title}」已提交，发布者可在协作收件箱审核。`)
+          }}
+        />
+      </Suspense>}
+      {showWordManager && <Suspense fallback={null}>
+        <WordManagerDialog
+          api={api}
+          wordbookId={selectedBook.id}
+          title={selectedBook.title}
+          totalWords={wordCount}
+          initialLevel={wordManagerLevel}
+          saving={wordSaving}
+          returnFocus={wordManagerReturnFocusRef.current}
+          onClose={() => setShowWordManager(false)}
+          onSave={saveManagedWord}
+          onMarkKnown={markManagedWordKnown}
+          onBatch={batchManagedWords}
+        />
+      </Suspense>}
       {publishDialog}
+      <ConfirmDialog
+        open={purgeCandidate !== null}
+        title={purgeCandidate ? `彻底删除「${purgeCandidate.title}」？` : '彻底删除词本？'}
+        body="词本和它的学习记录将被永久清除，无法恢复。"
+        confirmLabel="彻底删除"
+        tone="danger"
+        busy={purgeBusy}
+        onConfirm={() => { void confirmPurgeBook() }}
+        onCancel={() => setPurgeCandidate(null)}
+      />
     </section>
   )
 }
@@ -1441,7 +1556,6 @@ function PlanCard({
   button,
   completedActionLabel,
   onClick,
-  onSettings,
   extraActions = [],
 }: {
   icon: 'book' | 'repeat' | 'headphones'
@@ -1455,7 +1569,6 @@ function PlanCard({
   button: string
   completedActionLabel?: string
   onClick: () => void
-  onSettings: () => void
   extraActions?: Array<{ label: string; onClick: () => void }>
 }) {
   const progress = count ? Math.min(100, completed / count * 100) : 0
@@ -1473,17 +1586,12 @@ function PlanCard({
   return <article className="plan-card">
     <WorkspaceIcon name={icon} />
     <h3>{title}</h3>
-    <button type="button" className="plan-card-settings" aria-label={`设置${title}`} title={`设置${title}`} onClick={onSettings}><WorkspaceIcon name="settings" /></button>
     <p>{detail}</p>
     <strong>{remaining}<small>词待完成</small></strong>
     <div className="plan-card-progress"><span className="plan-card-progress-track"><i style={{ width: `${progress}%` }} /></span><span className="plan-card-progress-count">{Math.min(completed, count)}/{count}</span></div>
     <button type="button" disabled={!startable || loading} onClick={onClick}>{label}</button>
     {extraActions.length > 0 && <div className="plan-card-extra-actions">{extraActions.map((action) => <button type="button" key={action.label} disabled={loading} onClick={action.onClick}>{action.label}</button>)}</div>}
   </article>
-}
-
-function QuickAction({ icon, title, detail, disabled = false, onClick }: { icon: 'book' | 'repeat' | 'headphones' | 'card'; title: string; detail: string; disabled?: boolean; onClick: () => void }) {
-  return <button type="button" disabled={disabled} onClick={onClick}><span><WorkspaceIcon name={icon} /></span><div><strong>{title}</strong><small>{detail}</small></div><WorkspaceIcon name="chevron" /></button>
 }
 
 function RecentStudy({ activities, entries, entriesLoaded, loading, onContinue }: { activities: StudyDashboard['recentActivity'] | undefined; entries: WordbookItem[]; entriesLoaded: boolean; loading: boolean; onContinue: () => void }) {
@@ -1541,13 +1649,13 @@ function StudyStreak({ days, loading }: { days: number | undefined; loading: boo
   return <section className="study-streak"><h2><WorkspaceIcon name="fire" />连续学习</h2>{days === undefined ? <p className="workspace-data-state" role={loading ? 'status' : undefined}>{loading ? '正在载入连续学习数据。' : '连续学习数据暂不可用。'}</p> : <><strong>{days} <small>天</small></strong><p>继续保持！</p><div>{['一','二','三','四','五','六','日'].map((day, index) => <span key={day}><small>{day}</small><i className={index < Math.min(7, days) ? 'complete' : ''}>{index < Math.min(7, days) ? '✓' : ''}</i></span>)}</div></>}</section>
 }
 
-const REVIEW_SCHEDULE_FIELDS: Array<{ key: keyof ReviewSchedule; label: string; detail: string }> = [
-  { key: 'learningDays', label: '初识后复习', detail: '第一次完成新词学习后的间隔' },
-  { key: 'familiarDays', label: '熟悉后复习', detail: '通过单词卡后的基础间隔' },
-  { key: 'masteredDays', label: '掌握后复习', detail: '完成听写后的基础间隔' },
-  { key: 'expertDays', label: '精通后复习', detail: '进入长期记忆后的基础间隔' },
-  { key: 'lapseDays', label: '答错后复习', detail: '遗忘或拼写错误后的短期回访' },
-  { key: 'maxDays', label: '最长间隔', detail: '连续答对时不会超过该间隔' },
+const SETTINGS_TABS: Array<{ key: SettingsSection; label: string }> = [
+  { key: 'plan', label: '学习计划' },
+  { key: 'new', label: '新词' },
+  { key: 'review', label: '复习' },
+  { key: 'dictation', label: '听写' },
+  { key: 'pronunciation', label: '发音' },
+  { key: 'shortcuts', label: '快捷键' },
 ]
 
 type StudySettingsDialogProps = {
@@ -1555,66 +1663,59 @@ type StudySettingsDialogProps = {
   preferences: WordbookStudyPreferences
   shortcuts: StudyShortcutPreferences
   pronunciationPreferences: PronunciationPreferences
-  reviewSchedule: ReviewSchedule
   wordCount: number
   onChange: (next: WordbookStudyPreferences) => void
   onShortcutsChange: (next: StudyShortcutPreferences) => void
   onPronunciationChange: (next: PronunciationPreferences) => void
-  onReviewScheduleSave: (next: ReviewSchedule) => Promise<boolean>
   onClose: () => void
 }
 
+/** The one place for every study setting of the current wordbook and account. */
+/**
+ * 每组词数 keeps what the learner is typing (empty, "1" on the way to "15") as a draft. Values in
+ * range save at once; anything else is clamped to 5–100 only when the field loses focus.
+ */
+function GroupSizeInput({ value, onCommit }: { value: number; onCommit: (value: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const inRange = (text: string) => /^\d+$/.test(text) && Number(text) >= 5 && Number(text) <= 100
+  return <input
+    type="number"
+    min="5"
+    max="100"
+    inputMode="numeric"
+    value={draft ?? String(value)}
+    onChange={(event) => {
+      const text = event.target.value
+      setDraft(text)
+      if (inRange(text)) onCommit(Number(text))
+    }}
+    onBlur={() => {
+      if (draft !== null && !inRange(draft)) onCommit(Number(draft) || value)
+      setDraft(null)
+    }}
+  />
+}
+
 function StudySettingsDialog({
-  section,
+  section: initialSection,
   preferences,
   shortcuts,
   pronunciationPreferences,
-  reviewSchedule,
   wordCount,
   onChange,
   onShortcutsChange,
   onPronunciationChange,
-  onReviewScheduleSave,
   onClose,
 }: StudySettingsDialogProps) {
-  const [scheduleDraft, setScheduleDraft] = useState<ReviewSchedule>(() => structuredClone(reviewSchedule))
-  const [scheduleError, setScheduleError] = useState('')
-  const [scheduleSaving, setScheduleSaving] = useState(false)
-
-  const titles: Record<SettingsSection, string> = {
-    plan: '自定义学习计划',
-    pronunciation: '英语发音设置',
-    shortcuts: '键盘快捷键',
-    new: '新词学习设置',
-    review: '复习巩固设置',
-    dictation: '听写训练设置',
-  }
+  const [section, setSection] = useState<SettingsSection>(initialSection)
   const updatePlan = (key: 'newWords' | 'dictation' | 'backlogReviews', value: number) => onChange({
     ...preferences,
     plan: { ...preferences.plan, [key]: Math.max(0, Math.min(999, Math.round(value || 0))) },
   })
-  const updateReviewSchedule = (key: keyof ReviewSchedule, value: number) => {
-    setScheduleDraft((current) => ({
-      ...current,
-      [key]: Math.max(0, Math.min(3650, Math.round(value || 0))),
-    }))
-    setScheduleError('')
-  }
-  const finish = async () => {
-    if (section !== 'plan' || sameReviewSchedule(scheduleDraft, reviewSchedule)) {
-      onClose()
-      return
-    }
-    const parsed = parseReviewSchedule(scheduleDraft)
-    if (!parsed) {
-      setScheduleError('各间隔需为 1 到 3650 天，并满足：初识 ≤ 熟悉 ≤ 掌握 ≤ 精通 ≤ 最长间隔，答错回访 ≤ 最长间隔。')
-      return
-    }
-    setScheduleSaving(true)
-    const saved = await onReviewScheduleSave(parsed)
-    setScheduleSaving(false)
-    if (saved) onClose()
-  }
+  const updateGroupSize = (value: number) => onChange({
+    ...preferences,
+    plan: { ...preferences.plan, groupSize: Math.max(5, Math.min(100, Math.round(value || DEFAULT_GROUP_SIZE))) },
+  })
   const updateMode = (key: keyof DictationDisplayPreferences, value: boolean | 'zh' | 'en') => {
     if (section === 'plan' || section === 'pronunciation' || section === 'shortcuts') return
     onChange({
@@ -1625,6 +1726,10 @@ function StudySettingsDialog({
       },
     })
   }
+  const setStreak = (requiredStreak: DictationStreak) => onChange({
+    ...preferences,
+    modes: { ...preferences.modes, dictation: { ...preferences.modes.dictation, requiredStreak } },
+  })
   const toggleExercise = (exercise: StudyExerciseType) => {
     if (section !== 'new' && section !== 'review') return
     const current = preferences.modes[section].exerciseTypes
@@ -1638,48 +1743,47 @@ function StudySettingsDialog({
           ...preferences.modes[section],
           exerciseTypes: selected
             ? current.filter((item) => item !== exercise)
-            : [...current, exercise],
+            : EXERCISE_ORDER.filter((item) => item === exercise || current.includes(item)),
+          // An explicit choice is kept as-is, even when it equals the old two-exercise default.
+          exerciseTypesCustomized: true,
         },
       },
     })
   }
   const modePreferences = section === 'plan' || section === 'pronunciation' || section === 'shortcuts' ? null : preferences.modes[section]
-  const requestClose = () => { if (!scheduleSaving) onClose() }
-  const dialogRef = useModalDialog<HTMLElement>({ open: true, onClose: requestClose, canClose: !scheduleSaving })
+  const dialogRef = useModalDialog<HTMLElement>({ open: true, onClose })
+  const streak = dictationStreakOf(preferences.modes.dictation)
 
-  return <div className="workspace-modal-backdrop" role="presentation" onMouseDown={requestClose}>
+  return <div className="workspace-modal-backdrop" role="presentation" onMouseDown={onClose}>
     <section ref={dialogRef} className="study-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="study-settings-title" tabIndex={-1} onMouseDown={(event) => event.stopPropagation()}>
-      <header><div><p className="marginal">{section === 'plan' ? '当前词本' : '学习体验'}</p><h2 id="study-settings-title">{titles[section]}</h2></div><button type="button" className="workspace-modal-close" aria-label="关闭设置" disabled={scheduleSaving} onClick={requestClose}>×</button></header>
+      <header><div><p className="marginal">当前词本与账号</p><h2 id="study-settings-title">学习设置</h2></div><button type="button" className="workspace-modal-close" aria-label="关闭设置" onClick={onClose}>×</button></header>
+      <nav className="study-settings-tabs" role="tablist" aria-label="设置分类">
+        {SETTINGS_TABS.map((tab) => <button
+          type="button"
+          role="tab"
+          key={tab.key}
+          aria-selected={section === tab.key}
+          className={section === tab.key ? 'selected' : ''}
+          onClick={() => setSection(tab.key)}
+        >{tab.label}</button>)}
+      </nav>
       {section === 'plan' ? <div className="study-plan-settings">
-        <label><span><strong>每日新词</strong><small>计划学习的未学习单词数</small></span><input type="number" min="0" max="999" inputMode="numeric" value={preferences.plan.newWords} onChange={(event) => updatePlan('newWords', Number(event.target.value))} /><em>词</em></label>
+        <label><span><strong>每日新词</strong><small>每天计划学习的未学习单词数</small></span><input type="number" min="0" max="999" inputMode="numeric" value={preferences.plan.newWords} onChange={(event) => updatePlan('newWords', Number(event.target.value))} /><em>词</em></label>
+        <label><span><strong>每组词数</strong><small>每组学完会看到错词和今天剩余任务，5–100</small></span><GroupSizeInput value={preferences.plan.groupSize ?? DEFAULT_GROUP_SIZE} onCommit={updateGroupSize} /><em>词</em></label>
         <label><span><strong>每日听写</strong><small>每轮听写抽取的单词数</small></span><input type="number" min="0" max="999" inputMode="numeric" value={preferences.plan.dictation} onChange={(event) => updatePlan('dictation', Number(event.target.value))} /><em>词</em></label>
         <label><span><strong>每日积压上限</strong><small>标准复习中最多混入的历史过期单词；设为 0 可完全隔离</small></span><input type="number" min="0" max="999" inputMode="numeric" value={preferences.plan.backlogReviews} onChange={(event) => updatePlan('backlogReviews', Number(event.target.value))} /><em>词</em></label>
-        {preferences.plan.newWords >= 200 && <p className="study-load-warning">当前新词量较高。系统会优先安排新词的短间隔复习，并把超期旧词限制在上面的积压额度内；仍建议根据后续可持续的复习量调整计划。</p>}
-        <section className="review-schedule-settings" aria-labelledby="review-schedule-title">
-          <header>
-            <span><strong id="review-schedule-title">遗忘曲线复习方案</strong><small>{isDefaultReviewSchedule(scheduleDraft) ? '当前为默认方案' : '当前为自定义方案'}</small></span>
-            <button type="button" disabled={scheduleSaving || isDefaultReviewSchedule(scheduleDraft)} onClick={() => { setScheduleDraft(structuredClone(DEFAULT_REVIEW_SCHEDULE)); setScheduleError('') }}>恢复默认</button>
-          </header>
-          <div>
-            {REVIEW_SCHEDULE_FIELDS.map((field) => <label key={field.key}>
-              <span><strong>{field.label}</strong><small>{field.detail}</small></span>
-              <input type="number" min="1" max="3650" inputMode="numeric" value={scheduleDraft[field.key]} onChange={(event) => updateReviewSchedule(field.key, Number(event.target.value))} />
-              <em>天</em>
-            </label>)}
-          </div>
-          {scheduleError && <p className="review-schedule-error" role="alert">{scheduleError}</p>}
-        </section>
-        <p className="study-settings-note">默认采用 1 / 3 / 7 / 21 天的渐进间隔。短间隔和重学任务优先，正常到期任务其次，历史积压最后且受每日上限控制；额外积压可从复习卡片单独清理。当前词本共 {wordCount} 词。</p>
+        {preferences.plan.newWords >= 200 && <p className="study-load-warning">当前新词量较高。新词之后的复习量会随之增加，建议按长期可坚持的复习量调整计划。</p>}
+        <p className="study-settings-note">复习时间由 FSRS 记忆模型按你每次的评分自动安排：目标记住率 90%，最长间隔 365 天；每天凌晨 4 点（按你的时区）换新的一天，同一天里重复答同一个词只记第一次。评分按钮上会直接显示下次见面的时间。当前词本共 {wordCount} 词。</p>
       </div> : section === 'pronunciation' ? <div className="study-mode-settings">
         <fieldset><legend>默认英语口音</legend><div className="meaning-preference">
           <button type="button" className={pronunciationPreferences.accent === 'gb' ? 'selected' : ''} onClick={() => onPronunciationChange({ accent: 'gb' })}>英式发音</button>
           <button type="button" className={pronunciationPreferences.accent === 'us' ? 'selected' : ''} onClick={() => onPronunciationChange({ accent: 'us' })}>美式发音</button>
         </div><small>查词、单词卡和听写会优先播放所选口音；录音不可用时，浏览器朗读也使用同一口音。</small></fieldset>
       </div> : section === 'shortcuts' ? <ShortcutSettings value={shortcuts} onChange={onShortcutsChange} /> : modePreferences && <div className="study-mode-settings">
-        {(section === 'new' || section === 'review') && <fieldset><legend>练习方式（至少选择一项）</legend><div className="exercise-preference">
-          <button type="button" className={preferences.modes[section].exerciseTypes.includes('self-rating') ? 'selected' : ''} aria-pressed={preferences.modes[section].exerciseTypes.includes('self-rating')} onClick={() => toggleExercise('self-rating')}><strong>回忆判断</strong><small>认识 / 模糊 / 不认识</small></button>
+        {(section === 'new' || section === 'review') && <fieldset><legend>练习方式</legend><div className="exercise-preference">
+          <button type="button" className={preferences.modes[section].exerciseTypes.includes('self-rating') ? 'selected' : ''} aria-pressed={preferences.modes[section].exerciseTypes.includes('self-rating')} onClick={() => toggleExercise('self-rating')}><strong>自己判断</strong><small>认识 / 模糊 / 不认识（默认）</small></button>
           <button type="button" className={preferences.modes[section].exerciseTypes.includes('meaning-choice') ? 'selected' : ''} aria-pressed={preferences.modes[section].exerciseTypes.includes('meaning-choice')} onClick={() => toggleExercise('meaning-choice')}><strong>看词选义</strong><small>混入词干、前后缀或拼写相近词</small></button>
-        </div><small>两项都选择时，每个单词必须分别完成两种练习；取消最后一项会被阻止。</small></fieldset>}
+        </div><small>默认只做「自己判断」一关。打开「看词选义」后，每个词还要再选一次释义；至少保留一项。</small></fieldset>}
         <fieldset><legend>默认释义</legend><div className="meaning-preference">
           <button type="button" className={modePreferences.meaningPreference === 'zh' ? 'selected' : ''} onClick={() => updateMode('meaningPreference', 'zh')}>中文释义优先</button>
           <button type="button" className={modePreferences.meaningPreference === 'en' ? 'selected' : ''} onClick={() => updateMode('meaningPreference', 'en')}>英英释义优先</button>
@@ -1690,16 +1794,21 @@ function StudySettingsDialog({
           <SettingToggle label="自动播放发音" detail="每张新卡出现时自动播放一次" checked={modePreferences.autoPlayAudio} onChange={(value) => updateMode('autoPlayAudio', value)} />
         )}
         {section === 'dictation' && <>
+          <fieldset><legend>连对几次算过关</legend><div className="meaning-preference">
+            {([1, 2, 3] as const).map((value) => <button type="button" key={value} className={streak === value ? 'selected' : ''} aria-pressed={streak === value} onClick={() => setStreak(value)}>{value} 次{value === DEFAULT_DICTATION_STREAK ? '（默认）' : ''}</button>)}
+          </div><small>听写是可选的拼写练习，不影响复习安排；中途关闭会保存进度，下次从原处继续。</small></fieldset>
           <SettingToggle label="自动播放发音" detail="进入每道新题时自动播放一次" checked={preferences.modes.dictation.autoPlayAudio} onChange={(value) => updateMode('autoPlayAudio', value)} />
           <SettingToggle label="显示释义" detail="答题前和判题后显示所选语言的释义" checked={preferences.modes.dictation.showMeaning} onChange={(value) => updateMode('showMeaning', value)} />
           <SettingToggle label="显示字符位数" detail="用空心方框提示答案长度，保留连字符和撇号" checked={preferences.modes.dictation.showCharacterMask} onChange={(value) => updateMode('showCharacterMask', value)} />
           <SettingToggle label="标出错字母" detail="用红色下划线标记输入中位置错误的字母" checked={preferences.modes.dictation.underlineMistakes} onChange={(value) => updateMode('underlineMistakes', value)} />
         </>}
       </div>}
-      <footer><Button disabled={scheduleSaving} onClick={() => { void finish() }}>{scheduleSaving ? '保存中…' : '完成'}</Button></footer>
+      <footer><Button onClick={onClose}>完成</Button></footer>
     </section>
   </div>
 }
+
+const EXERCISE_ORDER: StudyExerciseType[] = ['self-rating', 'meaning-choice']
 
 function SettingToggle({ label, detail, checked, onChange }: { label: string; detail: string; checked: boolean; onChange: (value: boolean) => void }) {
   return <label className="study-setting-toggle"><span><strong>{label}</strong><small>{detail}</small></span><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} /><i aria-hidden="true" /></label>
@@ -1744,10 +1853,12 @@ function StudySessionDialog({
   shortcuts,
   accent,
   returnFocus,
+  dictationPool,
   onProgressCommitted,
   onClose,
 }: {
   book: WorkspaceBook
+  dictationPool?: WordbookItem[]
   mode: StudyMode
   scope: StudyRoundScope
   preferences: FlashcardDisplayPreferences | DictationDisplayPreferences
@@ -1766,13 +1877,14 @@ function StudySessionDialog({
   return <div className="workspace-modal-backdrop study-session-backdrop" role="presentation">
     <section ref={dialogRef} className="workspace-study-modal" role="dialog" aria-modal="true" aria-label={`${mode === 'new' ? '新词学习' : mode === 'review' ? '复习巩固' : '听写训练'}悬浮窗口`} tabIndex={-1}>
       <button type="button" className="workspace-modal-close session-close" aria-label="关闭学习窗口" onClick={requestClose}>×</button>
-      <WordbookStudyMode book={sessionBook} mode={mode} scope={scope} preferences={preferences} shortcuts={shortcuts} accent={accent} onProgressCommitted={onProgressCommitted} onExit={onClose} registerCloseGuard={registerCloseGuard} />
+      <WordbookStudyMode book={sessionBook} dictationPool={dictationPool} mode={mode} scope={scope} preferences={preferences} shortcuts={shortcuts} accent={accent} onProgressCommitted={onProgressCommitted} onExit={onClose} registerCloseGuard={registerCloseGuard} />
     </section>
   </div>
 }
 
 function WordbookStudyMode({
   book,
+  dictationPool,
   mode,
   scope,
   preferences,
@@ -1783,6 +1895,7 @@ function WordbookStudyMode({
   registerCloseGuard,
 }: {
   book: WorkspaceBook
+  dictationPool?: WordbookItem[]
   mode: StudyMode
   scope: StudyRoundScope
   preferences: FlashcardDisplayPreferences | DictationDisplayPreferences
@@ -1802,7 +1915,6 @@ function WordbookStudyMode({
         preferences={preferences as FlashcardDisplayPreferences}
         shortcuts={shortcuts}
         accent={accent}
-        nextReviewDays={mode === 'new' ? book.reviewSchedule.learningDays : undefined}
         onProgressCommitted={onProgressCommitted}
         onClose={onExit}
       />
@@ -1810,6 +1922,7 @@ function WordbookStudyMode({
   }
   return <DictationStudyMode
     book={book}
+    pool={dictationPool}
     preferences={preferences as DictationDisplayPreferences}
     shortcuts={shortcuts}
     accent={accent}
@@ -1821,6 +1934,7 @@ function WordbookStudyMode({
 
 function DictationStudyMode({
   book,
+  pool,
   preferences,
   shortcuts,
   accent,
@@ -1829,6 +1943,7 @@ function DictationStudyMode({
   registerCloseGuard,
 }: {
   book: WorkspaceBook
+  pool?: WordbookItem[]
   preferences: DictationDisplayPreferences
   shortcuts: StudyShortcutPreferences
   accent: EnglishAccent
@@ -1860,7 +1975,12 @@ function DictationStudyMode({
   useEffect(() => {
     registerCloseGuard?.(() => { void exitAfterReports() })
   }, [exitAfterReports, registerCloseGuard])
-  const dictation = useDictationSession(book.entries, reportGrade)
+  const [sessionOptions] = useState(() => ({
+    requiredStreak: dictationStreakOf(preferences),
+    persistKey: dictationProgressKey(book.id),
+    pool: pool ?? book.entries,
+  }))
+  const dictation = useDictationSession(book.entries, reportGrade, sessionOptions)
   const { pronounce, stop } = usePronounce(dictation.current?.word ?? '', .78, accent)
   const shortcutBindings = useMemo(
     () => [{ key: shortcuts.dictationPronounce, action: pronounce, allowInInput: true }],
@@ -1880,7 +2000,7 @@ function DictationStudyMode({
   if (book.entries.length === 0) return <section className="workspace-study"><StudyHeader book={book} mode="dictation" onExit={() => void exitAfterReports()} /><EmptyState title="暂无可用于听写训练的单词" body="先学习一些单词，学过的单词才会进入听写训练。" action={<Button onClick={() => void exitAfterReports()}>关闭窗口</Button>} /></section>
 
   const lastAnswer = dictation.answers[dictation.answers.length - 1]
-  return <section className="workspace-study"><StudyHeader book={book} mode="dictation" onExit={() => void exitAfterReports()} />{dictation.phase === 'summary' ? <div className="workspace-session-summary"><DictationSummary total={dictation.deck.length} correct={dictation.correctCount} wrong={dictation.wrongDeck} attempts={dictation.attemptCount} incorrect={dictation.incorrectCount} skipped={dictation.skippedCount} meaningPreference={preferences.meaningPreference} onRetryAll={dictation.retryAll} onRetryWrong={dictation.retryWrong} /><Button variant="secondary" onClick={() => void exitAfterReports()}>关闭窗口</Button></div> : <><div className="workspace-study-progress"><span>听写训练</span><strong>已过关 {dictation.passedCount} / {dictation.deck.length}</strong></div>{dictation.current && <DictationPrompt item={dictation.current} answer={dictation.answer} onAnswerChange={dictation.setAnswer} onSubmit={dictation.submit} onSkip={dictation.skip} onNext={dictation.next} onPlay={pronounce} phase={dictation.phase} grade={dictation.phase === 'feedback' ? lastAnswer?.grade ?? null : null} error={dictation.inputError} isLast={dictation.isLast} currentStreak={dictation.currentStreak} requiredStreak={dictation.requiredStreak} accent={accent} preferences={preferences} />}<ShortcutHint shortcuts={[{ keys: shortcutLabel(shortcuts.dictationPronounce), action: '播放发音' }, { keys: 'Enter', action: dictation.phase === 'prompt' ? '提交' : '继续' }]} /></>}</section>
+  return <section className="workspace-study"><StudyHeader book={book} mode="dictation" onExit={() => void exitAfterReports()} />{dictation.phase === 'summary' ? <div className="workspace-session-summary"><DictationSummary total={dictation.deck.length} correct={dictation.correctCount} wrong={dictation.wrongDeck} attempts={dictation.attemptCount} incorrect={dictation.incorrectCount} skipped={dictation.skippedCount} meaningPreference={preferences.meaningPreference} onRetryAll={dictation.retryAll} onRetryWrong={dictation.retryWrong} /><Button variant="secondary" onClick={() => void exitAfterReports()}>关闭窗口</Button></div> : <><div className="workspace-study-progress"><span>听写训练 · 可选拼写练习{dictation.resumed ? ' · 已接着上次继续' : ''}</span><strong>已过关 {dictation.passedCount} / {dictation.deck.length}</strong></div>{dictation.current && <DictationPrompt item={dictation.current} answer={dictation.answer} onAnswerChange={dictation.setAnswer} onSubmit={dictation.submit} onSkip={dictation.skip} onNext={dictation.next} onPlay={pronounce} phase={dictation.phase} grade={dictation.phase === 'feedback' ? lastAnswer?.grade ?? null : null} error={dictation.inputError} isLast={dictation.isLast} currentStreak={dictation.currentStreak} requiredStreak={dictation.requiredStreak} accent={accent} preferences={preferences} />}<ShortcutHint shortcuts={[{ keys: shortcutLabel(shortcuts.dictationPronounce), action: '播放发音' }, { keys: 'Enter', action: dictation.phase === 'prompt' ? '提交' : '继续' }]} /></>}</section>
 }
 
 function StudyHeader({ book, mode, onExit }: { book: WorkspaceBook; mode: StudyMode; onExit: () => void }) {

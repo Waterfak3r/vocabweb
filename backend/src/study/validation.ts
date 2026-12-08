@@ -1,3 +1,4 @@
+import { isValidTimeZone } from "./learning-day.js";
 import { isValidWordQuery, normalizeWord } from "../words/normalize.js";
 import {
   WORD_SOURCES, type CatalogExam, type CatalogQuery, type CatalogSort, type CatalogWordsQuery, type CommitImportDraftInput, type CreateCatalogContributionInput, type CreateImportDraftInput,
@@ -34,7 +35,7 @@ export function parseWordId(value: unknown): string | null {
 export function parseBatchWords(value: unknown): { action: BatchWordAction; wordIds: string[] } | null {
   if (!isJsonObject(value)) return null;
   const action = value.action;
-  if (action !== "refresh-meanings" && action !== "delete" && action !== "mark-mastered") return null;
+  if (action !== "refresh-meanings" && action !== "delete" && action !== "mark-mastered" && action !== "restore-review") return null;
   if (!Array.isArray(value.wordIds) || value.wordIds.length === 0 || value.wordIds.length > 500) return null;
   const wordIds = value.wordIds.map(parseWordId);
   if (wordIds.some((id) => id === null)) return null;
@@ -131,15 +132,17 @@ function parseDisplayPreferences(value: unknown): StudyDisplayPreferences | null
     autoPlayAudio: value.autoPlayAudio,
   };
 }
-const DEFAULT_EXERCISES: StudyExerciseType[] = ["self-rating", "meaning-choice"];
+const ALLOWED_EXERCISES: StudyExerciseType[] = ["self-rating", "meaning-choice"];
+const DEFAULT_EXERCISES: StudyExerciseType[] = ["self-rating"];
 function parseFlashcardPreferences(value: unknown): FlashcardDisplayPreferences | null {
   const display = parseDisplayPreferences(value);
   if (!display || !isJsonObject(value)) return null;
   const source = value.exerciseTypes === undefined ? DEFAULT_EXERCISES : value.exerciseTypes;
-  if (!Array.isArray(source) || source.length < 1 || source.length > DEFAULT_EXERCISES.length) return null;
-  const exerciseTypes = source.filter((item): item is StudyExerciseType => DEFAULT_EXERCISES.includes(item as StudyExerciseType));
+  if (!Array.isArray(source) || source.length < 1 || source.length > ALLOWED_EXERCISES.length) return null;
+  const exerciseTypes = source.filter((item): item is StudyExerciseType => ALLOWED_EXERCISES.includes(item as StudyExerciseType));
   if (exerciseTypes.length !== source.length || new Set(exerciseTypes).size !== exerciseTypes.length) return null;
-  return { ...display, exerciseTypes };
+  if (value.exerciseTypesCustomized !== undefined && typeof value.exerciseTypesCustomized !== "boolean") return null;
+  return { ...display, exerciseTypes, ...(value.exerciseTypesCustomized === true ? { exerciseTypesCustomized: true } : {}) };
 }
 export function parseWordbookStudyPreferences(value: unknown): WordbookStudyPreferences | null {
   if (!isJsonObject(value) || !isJsonObject(value.plan) || !isJsonObject(value.modes)) return null;
@@ -147,6 +150,12 @@ export function parseWordbookStudyPreferences(value: unknown): WordbookStudyPref
   const newWords = count(value.plan.newWords);
   const dictationCount = count(value.plan.dictation);
   const backlogReviews = value.plan.backlogReviews === undefined ? 50 : count(value.plan.backlogReviews);
+  const groupSize = value.plan.groupSize === undefined ? undefined
+    : typeof value.plan.groupSize === "number" && Number.isInteger(value.plan.groupSize) && value.plan.groupSize >= 5 && value.plan.groupSize <= 100
+      ? value.plan.groupSize : null;
+  const requiredStreakSource = isJsonObject(value.modes.dictation) ? value.modes.dictation.requiredStreak : undefined;
+  const requiredStreak = requiredStreakSource === undefined ? undefined
+    : requiredStreakSource === 1 || requiredStreakSource === 2 || requiredStreakSource === 3 ? requiredStreakSource : null;
   const newMode = parseFlashcardPreferences(value.modes.new);
   const review = parseFlashcardPreferences(value.modes.review);
   const dictationBase = parseDisplayPreferences(value.modes.dictation);
@@ -155,6 +164,8 @@ export function parseWordbookStudyPreferences(value: unknown): WordbookStudyPref
     newWords === null
     || dictationCount === null
     || backlogReviews === null
+    || groupSize === null
+    || requiredStreak === null
     || !newMode
     || !review
     || !dictationBase
@@ -168,9 +179,10 @@ export function parseWordbookStudyPreferences(value: unknown): WordbookStudyPref
     underlineMistakes: dictationSource.underlineMistakes,
     showMeaning: dictationSource.showMeaning,
     showCharacterMask: dictationSource.showCharacterMask,
+    ...(requiredStreak !== undefined ? { requiredStreak } : {}),
   };
   return {
-    plan: { newWords, dictation: dictationCount, backlogReviews },
+    plan: { newWords, dictation: dictationCount, backlogReviews, ...(groupSize !== undefined ? { groupSize } : {}) },
     modes: { new: newMode, review, dictation },
   };
 }
@@ -210,7 +222,9 @@ export function parseUpdateStudySettings(value: unknown): UpdateStudySettingsInp
   if (!isJsonObject(value)) return null;
   const hasShortcuts = Object.hasOwn(value, "shortcuts");
   const hasPronunciation = Object.hasOwn(value, "pronunciation");
-  if (!hasShortcuts && !hasPronunciation) return null;
+  const hasTimeZone = Object.hasOwn(value, "timeZone");
+  if (!hasShortcuts && !hasPronunciation && !hasTimeZone) return null;
+  if (hasTimeZone && !isValidTimeZone(value.timeZone)) return null;
   const shortcuts = hasShortcuts ? parseStudyShortcuts(value.shortcuts) : undefined;
   let pronunciation: PronunciationPreferences | undefined;
   if (
@@ -222,6 +236,7 @@ export function parseUpdateStudySettings(value: unknown): UpdateStudySettingsInp
   return {
     ...(shortcuts ? { shortcuts } : {}),
     ...(pronunciation ? { pronunciation } : {}),
+    ...(hasTimeZone ? { timeZone: value.timeZone as string } : {}),
   };
 }
 export function parseUpdateMyWordbook(value: unknown): UpdateMyWordbookInput | null {

@@ -3,6 +3,7 @@ import { isJsonObject } from "./validation.js";
 import { catalogDiffStats, diffCatalogWords } from "./collaboration.js";
 import { isAccountAvatarVersion, isStoredAccountAvatar } from "../account-avatar.js";
 import type {
+  RetainedReviewState,
   AccountAvatar, AccountUser, CatalogCard, CatalogContribution, CatalogRevision, CatalogRevisionSummary, CatalogWordbook, ImportDraft, LearningEvent, LevelCounts, MyWordbook, MyWordbookCard,
   ReviewSchedule, StudiedWord, StudyMeaning, StudyRound, StudyWordEntry, LearningQueueItem, SyncedStudySettings,
   WordLearningStatus, WordLevel, WordbookProgress, WordbookStudyPreferences, WordbookWord,
@@ -32,6 +33,11 @@ export interface State {
   /** JSON/memory avatar payloads. SQLite keeps this map empty and reads its BLOB table lazily. */
   userAvatars: Record<string, AccountAvatar>;
   sessions: SessionRecord[];
+  /**
+   * When this data first ran with FSRS scheduling. Words answered before it keep their legacy due
+   * day after conversion. Absent in data created without the ladder era (and in memory tests).
+   */
+  fsrsCutoverAt?: string;
 }
 export const EMPTY = (): State => ({ version: 6, catalog: [], revisions: [], contributions: [], clients: {}, users: [], userAvatars: {}, sessions: [] });
 export const RETENTION_MS = 90 * 86_400_000;
@@ -79,23 +85,24 @@ export const DEFAULT_WORDBOOK_STUDY_PREFERENCES: WordbookStudyPreferences = {
       showExamples: true,
       showPhonetic: true,
       autoPlayAudio: false,
-      exerciseTypes: ["self-rating", "meaning-choice"],
+      exerciseTypes: ["self-rating"],
     },
     review: {
       meaningPreference: "zh",
       showExamples: true,
       showPhonetic: true,
       autoPlayAudio: false,
-      exerciseTypes: ["self-rating", "meaning-choice"],
+      exerciseTypes: ["self-rating"],
     },
     dictation: {
       meaningPreference: "zh",
       showExamples: true,
-      showPhonetic: true,
-      autoPlayAudio: false,
+      showPhonetic: false,
+      autoPlayAudio: true,
       underlineMistakes: true,
-      showMeaning: true,
-      showCharacterMask: false,
+      showMeaning: false,
+      showCharacterMask: true,
+      requiredStreak: 2,
     },
   },
 };
@@ -200,10 +207,11 @@ export function replayLadder(
       case "mark": // Manual override to an exact rung.
         level = event.level;
         if (event.retainedState) {
-          recognitionStreak = event.retainedState.recognitionStreak;
-          reviewIntervalDays = event.retainedState.reviewIntervalDays;
-          scheduledReviewAt = event.retainedState.nextReviewAt;
-          easeFactor = event.retainedState.easeFactor;
+          // A damaged baseline keeps safe defaults instead of writing NULL/NaN into NOT NULL columns.
+          recognitionStreak = event.retainedState.recognitionStreak ?? 0;
+          reviewIntervalDays = Number.isFinite(event.retainedState.reviewIntervalDays) ? event.retainedState.reviewIntervalDays : 0;
+          scheduledReviewAt = Number.isFinite(Date.parse(event.retainedState.nextReviewAt ?? "")) ? event.retainedState.nextReviewAt : undefined;
+          easeFactor = Number.isFinite(event.retainedState.easeFactor) ? event.retainedState.easeFactor : DEFAULT_EASE;
           relearning = event.retainedState.relearning;
           levelReachedAt = event.retainedState.levelReachedAt;
           restoredState = true;
@@ -308,6 +316,8 @@ export function compactLearningEvents(
   events: LearningEvent[],
   cutoff: number,
   scheduleForWordbook: (wordbookId: string) => ReviewSchedule = () => DEFAULT_REVIEW_SCHEDULE,
+  /** Additive scheduler snapshot (FSRS) stored beside the legacy ladder fields. */
+  extraRetainedState?: (bucket: LearningEvent[]) => Pick<RetainedReviewState, "fsrs">,
 ): LearningEvent[] {
   const expired = events.filter((event) => Date.parse(event.occurredAt) < cutoff);
   if (!expired.length) return events;
@@ -332,6 +342,7 @@ export function compactLearningEvents(
         relearning: state.relearning,
         ...(state.levelReachedAt !== undefined ? { levelReachedAt: state.levelReachedAt } : {}),
         ...(state.nextReviewAt !== undefined ? { nextReviewAt: state.nextReviewAt } : {}),
+        ...(extraRetainedState ? extraRetainedState(bucket) : {}),
       },
     });
   }
@@ -379,6 +390,7 @@ function studiedWordOf(word: WordbookWord, state: WordLadderState): StudiedWord 
     ...(state.levelReachedAt !== undefined ? { levelReachedAt: state.levelReachedAt } : {}),
     ...(state.lastStudiedAt !== undefined ? { lastStudiedAt: state.lastStudiedAt } : {}),
     ...(state.nextReviewAt !== undefined ? { nextReviewAt: state.nextReviewAt } : {}),
+    ...((state as WordLadderState & { suspended?: boolean }).suspended ? { suspended: true } : {}),
   };
 }
 export { studiedWordOf as studiedWord };
@@ -428,9 +440,43 @@ export function progressFromStates(book: MyWordbook, states: Map<string, WordLad
 export function progress(book: MyWordbook, events: LearningEvent[]): WordbookProgress {
   return progressFromStates(book, ladderStates(events, reviewScheduleOf(book)));
 }
-export function card(book: MyWordbook, events: LearningEvent[], precomputedProgress?: WordbookProgress): MyWordbookCard {
+export function dueReviewCountFromStates(
+  book: MyWordbook,
+  states: Map<string, WordLadderState>,
+  now: Date,
+): number {
+  const schedule = reviewScheduleOf(book);
+  let count = 0;
+  for (const word of book.words) {
+    if (reviewDue(ladderOf(states, word.id), now, schedule)) count += 1;
+  }
+  return count;
+}
+export function shortActivityMeaning(entry: StudyWordEntry | undefined): { pos?: string; definition?: string } {
+  if (!entry) return {};
+  const first = entry.meanings.find((meaning) => meaning.definition.trim()) ?? entry.meanings[0];
+  const zh = entry.zhMeaning?.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
+  const definition = zh || first?.definition.trim();
+  const pos = first?.pos?.trim() || undefined;
+  return {
+    ...(pos ? { pos } : {}),
+    ...(definition ? { definition } : {}),
+  };
+}
+export function card(
+  book: MyWordbook,
+  events: LearningEvent[],
+  precomputedProgress?: WordbookProgress,
+  reviewDueCount?: number,
+): MyWordbookCard {
   const { words: _words, deletedAt: _deletedAt, ...rest } = book;
-  return { ...clone(rest), reviewSchedule: reviewScheduleOf(book), wordCount: book.words.length, progress: precomputedProgress ?? progress(book, events) };
+  return {
+    ...clone(rest),
+    reviewSchedule: reviewScheduleOf(book),
+    wordCount: book.words.length,
+    progress: precomputedProgress ?? progress(book, events),
+    ...(reviewDueCount !== undefined ? { reviewDueCount } : {}),
+  };
 }
 export function sameMeanings(left: StudyWordEntry["meanings"], right: StudyWordEntry["meanings"]): StudyWordEntry["meanings"] {
   // Dedupe on (pos, definition); the length-prefix keeps the boundary unambiguous so no pair collides.

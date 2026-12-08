@@ -84,6 +84,10 @@ describe('MarketplacePage catalog filtering', () => {
     const detail = new URL(marketplaceDetailHref('book/1', params.toString()), 'https://example.test')
     expect(detail.pathname).toBe('/marketplace/book%2F1')
     expect(detail.searchParams.get('from')).toBe(params.toString())
+
+    const kaoyan = readMarketplaceUrlState(new URLSearchParams('exam=考研&sort=rating'))
+    expect(kaoyan.examFilters).toEqual(['考研'])
+    expect(kaoyan.sort).toBe('popular')
   })
 
   it('narrows a single selection server-side but never lets multi-select OR get cropped', () => {

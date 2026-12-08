@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 import { wordbookId } from '../domain/normalize'
 import type { WordEntry, WordbookItem } from '../domain/types'
-import { storageKey } from '../lib/storage'
+import { safeLocalStorage, storageKey } from '../lib/storage'
 import { createWordbookStorage } from './wordbookStorage'
 
 type WordbookState = {
@@ -68,7 +68,15 @@ export const useWordbook = create<WordbookState>()(
     {
       name: KEY,
       version: 1,
-      storage: createJSONStorage(() => createWordbookStorage(window.localStorage, markPersistFailed)),
+      storage: createJSONStorage(() => {
+        const memory = new Map<string, string>()
+        const fallback = {
+          getItem: (key: string) => memory.get(key) ?? null,
+          setItem: (key: string, value: string) => { memory.set(key, value) },
+          removeItem: (key: string) => { memory.delete(key) },
+        }
+        return createWordbookStorage(safeLocalStorage() ?? fallback, markPersistFailed)
+      }),
       partialize: (state) => ({ items: state.items }) as WordbookState,
     },
   ),

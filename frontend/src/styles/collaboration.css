@@ -502,18 +502,16 @@
   }
 }
 
-.collection-header-links {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
+.market-detail-back {
+  display: inline-flex;
+  margin-bottom: 1rem;
+  color: var(--accent);
+  font-weight: 700;
 }
 
-.collection-header-links > a:first-child:not(:last-child) {
-  padding: 0.2rem 0.45rem;
-  border: 1px solid var(--gold);
-  border-radius: var(--radius-sm);
-  color: var(--gold-strong);
-  background: var(--gold-soft);
+.market-detail-state {
+  width: min(760px, calc(100% - 2rem));
+  margin: 4rem auto;
 }
 
 .collab-modal-backdrop {

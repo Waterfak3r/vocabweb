@@ -4,6 +4,7 @@ import { EmptyState } from '../../components/ui/EmptyState'
 import { Flashcard } from '../../components/word/Flashcard'
 import { ShortcutHint } from '../../components/word/ShortcutHint'
 import type { EnglishAccent } from '../../data/pronunciationPreferences'
+import { localLearningDay } from '../../data/reviewSchedule'
 import type { FlashcardDisplayPreferences } from '../../data/studyPreferences'
 import { shortcutLabel, type StudyShortcutPreferences } from '../../data/studyShortcuts'
 import {
@@ -11,6 +12,8 @@ import {
   getWorkspaceApi,
   type LearningVerdict,
   type StudyChoiceOption,
+  type StudyDashboard,
+  type StudyReviewPreview,
   type StudyRoundView,
   type StudyRoundMode,
   type StudyRoundScope,
@@ -26,7 +29,6 @@ type SyncedFlashcardRoundProps = {
   preferences: FlashcardDisplayPreferences
   shortcuts: StudyShortcutPreferences
   accent: EnglishAccent
-  nextReviewDays?: number
   onProgressCommitted?: () => void
   onClose: () => void
 }
@@ -35,6 +37,24 @@ function scopeLabel(scope: StudyRoundScope, mode: StudyRoundMode) {
   if (scope === 'backlog') return '清理历史积压'
   if (scope === 'ahead') return mode === 'new' ? '提前学习' : '提前复习'
   return '今日任务'
+}
+
+/** Plain-language distance to a due instant (the 04:00 start of a learning day). */
+export function dueLabel(due: string | undefined, now = Date.now()) {
+  const dueMs = due ? Date.parse(due) : Number.NaN
+  if (!Number.isFinite(dueMs)) return ''
+  const days = localLearningDay(dueMs) - localLearningDay(now)
+  if (days <= 0) return '今天'
+  if (days === 1) return '明天'
+  if (days === 2) return '后天'
+  if (days < 30) return `${days} 天后`
+  if (days < 365) return `${Math.round(days / 30)} 个月后`
+  return '1 年后'
+}
+
+function previewFor(preview: StudyReviewPreview | undefined, verdict: LearningVerdict) {
+  if (!preview || preview.alreadyRatedToday) return ''
+  return dueLabel(preview[verdict])
 }
 
 function emptyRoundCopy(scope: StudyRoundScope, mode: StudyRoundMode) {
@@ -53,7 +73,6 @@ export function SyncedFlashcardRound({
   preferences,
   shortcuts,
   accent,
-  nextReviewDays,
   onProgressCommitted,
   onClose,
 }: SyncedFlashcardRoundProps) {
@@ -68,6 +87,7 @@ export function SyncedFlashcardRound({
   const [options, setOptions] = useState<StudyChoiceOption[]>([])
   const [optionsLoading, setOptionsLoading] = useState(false)
   const [selectedOption, setSelectedOption] = useState<StudyChoiceOption | null>(null)
+  const [todayPlan, setTodayPlan] = useState<StudyDashboard['todayPlan'] | null>(null)
   const startedRef = useRef(false)
 
   const start = useCallback(async () => {
@@ -78,6 +98,7 @@ export function SyncedFlashcardRound({
     }
     setLoading(true)
     setError('')
+    setTodayPlan(null)
     try {
       const result = await api.startStudyRound(wordbookId, mode, scope)
       setRound(result.round)
@@ -171,6 +192,49 @@ export function SyncedFlashcardRound({
     }
   }, [api, busy, onProgressCommitted, refreshAfterConflict, round, task])
 
+  // A 不认识/模糊 verdict or a picked option is only local until 继续 sends it. Undoing then just
+  // takes that choice back; it must not reach the server and retract the previous card's answer.
+  const localChoicePending = Boolean(pendingVerdict || selectedOption)
+  const canUndo = localChoicePending || Boolean(round?.canUndo)
+  const undo = useCallback(async () => {
+    if (busy) return
+    if (localChoicePending) {
+      setPendingVerdict(null)
+      setSelectedOption(null)
+      setFlipped(false)
+      return
+    }
+    if (!api || !round || !round.canUndo) return
+    setBusy(true)
+    setError('')
+    try {
+      const updated = await api.undoStudyRound(round.id, round.revision)
+      setRound(updated)
+      setPendingVerdict(null)
+      setSelectedOption(null)
+      setFlipped(false)
+      onProgressCommitted?.()
+    } catch (caught) {
+      if (caught instanceof WorkspaceApiError && caught.status === 409) {
+        await refreshAfterConflict(round.id)
+      } else {
+        setError('撤销暂未同步，请重试。')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }, [api, busy, localChoicePending, onProgressCommitted, refreshAfterConflict, round])
+
+  const roundFinished = Boolean(round && round.wordIds.length > 0 && (round.queue.length === 0 || round.completedAt))
+  useEffect(() => {
+    if (!api || !roundFinished) return
+    let active = true
+    void api.getDashboard(wordbookId)
+      .then((dashboard) => { if (active) setTodayPlan(dashboard.todayPlan) })
+      .catch(() => { /* the summary still works without today's totals */ })
+    return () => { active = false }
+  }, [api, roundFinished, round?.revision, wordbookId])
+
   const rotateAndResume = useCallback(async () => {
     if (!api || !round || busy) return
     setBusy(true)
@@ -213,11 +277,15 @@ export function SyncedFlashcardRound({
     if (option) setSelectedOption(option)
   }, [busy, options, selectedOption, task?.exercise])
 
+  const undoKey = Object.values(shortcuts).includes('z') ? null : 'z'
   const shortcutBindings = useMemo(() => {
-    if (!task || resumeDecisionPending || busy) return []
+    if (resumeDecisionPending || busy) return []
+    const undoBinding = undoKey && canUndo ? [{ key: undoKey, action: () => { void undo() } }] : []
+    if (!task) return undoBinding
     const continueReady = Boolean(pendingVerdict || selectedOption)
     if (continueReady) {
       return [
+        ...undoBinding,
         { key: 'enter', action: continueFeedback },
         { key: shortcuts.pronounce, action: pronounce },
         { key: shortcuts.mastered, action: () => { void commit('mastered') } },
@@ -225,6 +293,7 @@ export function SyncedFlashcardRound({
     }
     if (task.exercise === 'meaning-choice') {
       return [
+        ...undoBinding,
         ...(['1', '2', '3', '4', 'a', 'b', 'c', 'd'] as const).map((key) => ({
           key,
           action: () => {
@@ -237,6 +306,7 @@ export function SyncedFlashcardRound({
       ]
     }
     return [
+      ...undoBinding,
       { key: shortcuts.unknown, action: () => showUncertainAnswer('unknown') },
       { key: shortcuts.vague, action: () => showUncertainAnswer('vague') },
       { key: shortcuts.pronounce, action: pronounce },
@@ -244,8 +314,8 @@ export function SyncedFlashcardRound({
       { key: shortcuts.mastered, action: () => { void commit('mastered') } },
       { key: shortcuts.flip, action: () => setFlipped((value) => !value) },
     ]
-  }, [busy, chooseOption, commit, continueFeedback, pendingVerdict, pronounce, resumeDecisionPending, selectedOption, shortcuts, showUncertainAnswer, task])
-  useKeyboardShortcuts(shortcutBindings, Boolean(task) && !resumeDecisionPending)
+  }, [busy, chooseOption, commit, continueFeedback, pendingVerdict, pronounce, resumeDecisionPending, canUndo, selectedOption, shortcuts, showUncertainAnswer, task, undo, undoKey])
+  useKeyboardShortcuts(shortcutBindings, Boolean(round) && !resumeDecisionPending)
 
   if (loading) {
     return <div className="synced-round-state" role="status"><span className="study-round-spinner" />正在同步学习进度…</div>
@@ -272,16 +342,34 @@ export function SyncedFlashcardRound({
     return <EmptyState title={copy.title} body={copy.body} action={<Button onClick={onClose}>关闭窗口</Button>} />
   }
   if (round.queue.length === 0 || round.completedAt) {
-    const summaryDetails = [
-      round.masteredWordIds.length ? `${round.masteredWordIds.length} 个词已直接标熟并进入精通` : '',
-      round.unknownWordIds.length ? `${round.unknownWordIds.length} 个词曾答错，已降低熟练度并安排短期回访` : '',
-      round.vagueWordIds.length ? `${round.vagueWordIds.length} 个词曾感到模糊，熟练度保持不变并缩短复习间隔` : '',
-    ].filter(Boolean)
+    const remainingNew = todayPlan ? Math.max(0, todayPlan.new.target - todayPlan.new.completed) : null
+    const remainingReview = todayPlan ? Math.max(0, todayPlan.review.target - todayPlan.review.completed) : null
+    const hasMore = round.scope === 'standard' && (round.mode === 'new' ? remainingNew : remainingReview)
     return <div className="workspace-session-summary synced-round-summary">
-      <p>{scopeLabel(round.scope, round.mode)}完成</p>
+      <p>{scopeLabel(round.scope, round.mode)} · 本组完成</p>
       <h2>已完成 <strong>{round.completedWordIds.length}</strong> 词</h2>
-      <p>{summaryDetails.length ? `${summaryDetails.join('；')}。` : '本轮没有模糊或错误记录。'}</p>
-      <div><Button variant="secondary" onClick={onClose}>关闭窗口</Button></div>
+      {round.masteredWordIds.length > 0 && <p>{round.masteredWordIds.length} 个词已标熟，不再自动复习（可在「词条管理」恢复）。</p>}
+      {round.mistakes.length > 0 ? <section className="round-mistakes" aria-label="本组错词">
+        <h3>本组错词 {round.mistakes.length}</h3>
+        <ul>
+          {round.mistakes.map((mistake) => <li key={mistake.wordId}>
+            <strong>{mistake.word}</strong>
+            <span>{mistake.pos ? `${mistake.pos} ` : ''}{mistake.definition ?? ''}</span>
+            <em className={mistake.verdict}>{mistake.verdict === 'vague' ? '模糊' : '不认识'}</em>
+          </li>)}
+        </ul>
+      </section> : <p>本组没有答错或模糊的词。</p>}
+      <p className="round-remaining" aria-live="polite">
+        {todayPlan
+          ? `今天还剩：新词 ${remainingNew} 个 · 复习 ${remainingReview} 个`
+          : '正在统计今天的剩余任务…'}
+      </p>
+      {error && <p className="study-round-error" role="alert">{error}</p>}
+      <div>
+        {hasMore ? <Button disabled={busy} onClick={() => { void start() }}>再来一组</Button> : null}
+        {round.canUndo && <Button variant="secondary" disabled={busy} onClick={() => { void undo() }}>撤销上一题{undoKey ? '（Z）' : ''}</Button>}
+        <Button variant="secondary" onClick={onClose}>关闭窗口</Button>
+      </div>
     </div>
   }
   if (!task || !current) {
@@ -293,10 +381,17 @@ export function SyncedFlashcardRound({
   const correctOption = options.find((option) => option.wordId === task.wordId)
   const selectedCorrect = selectedOption?.wordId === task.wordId
 
+  const preview = round.preview
+  const ratedToday = Boolean(preview?.alreadyRatedToday)
   return <>
     <div className="workspace-study-progress synced-round-progress">
       <span>{scopeLabel(scope, mode)} · {taskLabel}</span>
-      <strong>已完成 {completedCount} / {round.wordIds.length} 词</strong>
+      <span className="synced-round-progress-end">
+        <button type="button" className="study-undo" disabled={busy || !canUndo} onClick={() => { void undo() }}>
+          撤销{undoKey ? <b aria-hidden="true">Z</b> : null}
+        </button>
+        <strong>已完成 {completedCount} / {round.wordIds.length} 词</strong>
+      </span>
     </div>
     {error && <p className="study-round-error" role="alert">{error}</p>}
     {task.exercise === 'self-rating' ? <>
@@ -312,19 +407,22 @@ export function SyncedFlashcardRound({
       />
       {pendingVerdict ? <div className={`study-answer-feedback ${pendingVerdict}`}>
         <strong>{pendingVerdict === 'vague' ? '已记为模糊' : '已记为不认识'}</strong>
-        <span>{pendingVerdict === 'vague' ? '熟练度不下降，但会缩短下次间隔，并在本轮稍后再问。' : '会降低复习熟练度，并在本轮稍后再问。'}</span>
+        <span>{ratedToday
+          ? '今天已经评过这个词，复习时间不再变动；隔 3–5 个词后再问一次。'
+          : `下次复习：${previewFor(preview, pendingVerdict) || '稍后'}；本组里隔 3–5 个词后再问一次。`}</span>
         <Button disabled={busy} onClick={continueFeedback}>{busy ? '同步中…' : '继续（Enter）'}</Button>
       </div> : <div className="study-actions study-verdicts three-way">
-        <button className="study-verdict unknown" type="button" disabled={busy} onClick={() => showUncertainAnswer('unknown')}><span>不认识</span><b aria-hidden="true">{shortcutLabel(shortcuts.unknown)}</b><i aria-hidden="true" /></button>
-        <button className="study-verdict vague" type="button" disabled={busy} onClick={() => showUncertainAnswer('vague')}><span>模糊</span><b aria-hidden="true">{shortcutLabel(shortcuts.vague)}</b><i aria-hidden="true" /></button>
-        <button className="study-verdict known" type="button" disabled={busy} onClick={() => { void commit('know') }}><span>{busy ? '同步中…' : '认识'}</span><b aria-hidden="true">{shortcutLabel(shortcuts.known)}</b><i aria-hidden="true" /></button>
+        <button className="study-verdict unknown" type="button" disabled={busy} onClick={() => showUncertainAnswer('unknown')}><span>不认识</span><small className="study-verdict-due">{previewFor(preview, 'unknown')}</small><b aria-hidden="true">{shortcutLabel(shortcuts.unknown)}</b><i aria-hidden="true" /></button>
+        <button className="study-verdict vague" type="button" disabled={busy} onClick={() => showUncertainAnswer('vague')}><span>模糊</span><small className="study-verdict-due">{previewFor(preview, 'vague')}</small><b aria-hidden="true">{shortcutLabel(shortcuts.vague)}</b><i aria-hidden="true" /></button>
+        <button className="study-verdict known" type="button" disabled={busy} onClick={() => { void commit('know') }}><span>{busy ? '同步中…' : '认识'}</span><small className="study-verdict-due">{previewFor(preview, 'know')}</small><b aria-hidden="true">{shortcutLabel(shortcuts.known)}</b><i aria-hidden="true" /></button>
         {!flipped && <button className="study-flip" type="button" disabled={busy} onClick={() => setFlipped(true)}>翻面</button>}
-        {nextReviewDays !== undefined && <p className="study-next-review-hint">两项练习都完成后进入「初识」，约 {nextReviewDays} 天后复习</p>}
+        {ratedToday && <p className="study-next-review-hint">今天已经评过这个词，本次只完成练习，复习时间不变。</p>}
       </div>}
       <ShortcutHint shortcuts={pendingVerdict ? [
         { keys: 'Enter', action: '继续' },
         { keys: shortcutLabel(shortcuts.pronounce), action: '发音' },
         { keys: shortcutLabel(shortcuts.mastered), action: '标熟' },
+        ...(undoKey ? [{ keys: 'Z', action: '改选' }] : []),
       ] : [
         { keys: shortcutLabel(shortcuts.unknown), action: '不认识' },
         { keys: shortcutLabel(shortcuts.vague), action: '模糊' },
@@ -332,6 +430,7 @@ export function SyncedFlashcardRound({
         { keys: shortcutLabel(shortcuts.pronounce), action: '发音' },
         { keys: shortcutLabel(shortcuts.mastered), action: '标熟' },
         { keys: shortcutLabel(shortcuts.flip), action: '翻面' },
+        ...(undoKey ? [{ keys: 'Z', action: '撤销' }] : []),
       ]} />
     </> : <div className="meaning-choice-stage">
       <header>
@@ -370,7 +469,7 @@ export function SyncedFlashcardRound({
       </div>}
       {selectedOption && <div className={`meaning-choice-feedback ${selectedCorrect ? 'correct' : 'incorrect'}`}>
         <strong>{selectedCorrect ? '选择正确' : '选择错误'}</strong>
-        <span>{selectedCorrect ? '已找到对应释义。' : `正确释义来自 ${correctOption?.word ?? current.word}。本题会在队尾再次出现。`}</span>
+        <span>{selectedCorrect ? '已找到对应释义。' : `正确释义来自 ${correctOption?.word ?? current.word}。隔 3–5 个词后会再考一次。`}</span>
         <Button disabled={busy} onClick={continueFeedback}>{busy ? '同步中…' : '继续（Enter）'}</Button>
       </div>}
       <ShortcutHint shortcuts={selectedOption ? [

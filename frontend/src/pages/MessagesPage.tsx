@@ -1,5 +1,7 @@
+import '../styles/messages.css'
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { UserAvatar } from '../components/account/UserAvatar'
+import { ConfirmDialog } from '../components/ui/ActionDialog'
 import { getEngagementApi, type Message } from '../data/engagementApi'
 import { useAuth } from '../hooks/useAuth'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
@@ -74,9 +76,12 @@ export function MessagesPage() {
     } catch { setError('编辑失败；留言可能已超过 30 分钟编辑期限。') } finally { setBusy(false) }
   }
 
-  async function remove(message: Message) {
-    if (!api || !window.confirm('撤回这条留言？回复会保留。')) return
-    try { await api.deleteMessage(message.id); await load() } catch { setError('撤回失败，请稍后重试。') }
+  const [confirmAction, setConfirmAction] = useState<{ kind: 'remove' | 'permanent'; message: Message } | null>(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
+
+  function remove(message: Message) {
+    if (!api) return
+    setConfirmAction({ kind: 'remove', message })
   }
 
   async function moderate(message: Message, action: 'hide' | 'restore') {
@@ -84,9 +89,25 @@ export function MessagesPage() {
     try { await api.moderateMessage(message.id, action); await load() } catch { setError('管理操作失败。') }
   }
 
-  async function permanent(message: Message) {
-    if (!api || !window.confirm('永久删除该留言及全部下级回复？此操作无法撤销。')) return
-    try { await api.permanentlyDeleteMessage(message.id); await load() } catch { setError('永久删除失败。') }
+  function permanent(message: Message) {
+    if (!api) return
+    setConfirmAction({ kind: 'permanent', message })
+  }
+
+  async function executeConfirmAction() {
+    if (!api || !confirmAction) return
+    setConfirmBusy(true)
+    try {
+      if (confirmAction.kind === 'remove') await api.deleteMessage(confirmAction.message.id)
+      else await api.permanentlyDeleteMessage(confirmAction.message.id)
+      setConfirmAction(null)
+      await load()
+    } catch {
+      setConfirmAction(null)
+      setError(confirmAction.kind === 'remove' ? '撤回失败，请稍后重试。' : '永久删除失败。')
+    } finally {
+      setConfirmBusy(false)
+    }
   }
 
   return (
@@ -137,6 +158,18 @@ export function MessagesPage() {
         </div>
       ) : <div className="message-empty"><h2>还没有留言</h2><p>来写下第一条吧。</p></div>}
       {nextCursor && <button className="messages-more" type="button" disabled={loadingMore} onClick={() => { setLoadingMore(true); void load(nextCursor) }}>{loadingMore ? '加载中…' : '加载更多留言'}</button>}
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        title={confirmAction?.kind === 'permanent' ? '永久删除留言？' : '撤回留言？'}
+        body={confirmAction?.kind === 'permanent'
+          ? '永久删除该留言及全部下级回复？此操作无法撤销。'
+          : '撤回这条留言？回复会保留。'}
+        confirmLabel={confirmAction?.kind === 'permanent' ? '永久删除' : '确认撤回'}
+        tone="danger"
+        busy={confirmBusy}
+        onConfirm={() => void executeConfirmAction()}
+        onCancel={() => setConfirmAction(null)}
+      />
     </section>
   )
 }

@@ -2,7 +2,7 @@
 
 @font-face {
   font-family: 'Vacab Source Han Serif';
-  src: url('/fonts/source-han-serif-cn-ui-regular.woff') format('woff');
+  src: url('../assets/fonts/source-han-serif-cn-ui-regular.woff2') format('woff2');
   font-style: normal;
   font-weight: 400;
   font-display: swap;
@@ -10,7 +10,7 @@
 
 @font-face {
   font-family: 'Vacab Source Han Serif';
-  src: url('/fonts/source-han-serif-cn-ui-semibold.woff') format('woff');
+  src: url('../assets/fonts/source-han-serif-cn-ui-semibold.woff2') format('woff2');
   font-style: normal;
   font-weight: 600;
   font-display: swap;

@@ -1,3 +1,4 @@
+import '../../styles/marketplace.css'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import {

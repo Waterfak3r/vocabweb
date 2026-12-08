@@ -25,6 +25,11 @@ body::before {
 }
 
 @media (max-width: 640px) {
+  body::before {
+    mix-blend-mode: normal;
+    opacity: 0.04;
+  }
+
   html,
   body,
   #root {

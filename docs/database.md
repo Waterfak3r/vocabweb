@@ -82,3 +82,24 @@ Changing the legacy JSON after that marker exists must not overwrite SQLite stat
 - Recovery testing should use an isolated directory or volume, then run integrity and application verification before replacement.
 
 For the first deployment containing `normalized_private_state_v1`, drain or stop every old application instance, retain a verified backup, confirm enough free space for the database plus WAL, then start one new instance and wait for `/api/health/ready` before scaling out. Rolling back to an older binary requires restoring that pre-upgrade backup because the old binary cannot reconstruct private data after `clients.data_json` has been reduced to `{}`.
+
+## FSRS Review Projection
+
+The FSRS release keeps `study_events` and every existing `study_states` column with its old (ladder) meaning, so an older binary can still read and write the database. It adds only nullable data:
+
+- `study_states.fsrs_*` columns (level, due instant, interval, stability, difficulty, reps, lapses, suspended, relearning, last review, first learned, level reached) plus two indexes;
+- `study_rounds.undo_json` (the per-round undo stack);
+- metadata `fsrs_cutover_at` (first start of the FSRS release; empty for a database without history) and `fsrs_projection_generation`.
+
+Words last scheduled before `fsrs_cutover_at` keep the learning day of their ladder `next_review_at`, so due counts do not jump at upgrade. Every write bumps `study_state_generation` and records the same value in `fsrs_projection_generation`. If an older release writes in between (rollback, then roll forward), the generations differ and the next start rebuilds the whole FSRS projection from events before serving traffic.
+
+Learning days start at 04:00 in the user's IANA time zone (`study_settings_json.timeZone`, default `Asia/Shanghai`). FSRS due instants are stored as that 04:00 boundary in UTC, so the server's `TZ` does not affect scheduling, calendars or streaks.
+
+Rollout (commands from the repository root; in Compose run them inside the app container, e.g. `docker compose exec vacabweb node scripts/fsrs-migration-check.mjs data/study-state.sqlite`):
+
+1. Backup: `npm run backup --prefix backend -- --output backups/pre-fsrs.sqlite`. The backup CLI copies the database as it is and does not add this release's columns, so it is safe against a database an older release still serves.
+2. Rehearse on a copy: copy `backups/pre-fsrs.sqlite` to a scratch path, run `npm run build --prefix backend`, then `node backend/scripts/fsrs-migrate.mjs <copy>` and `node backend/scripts/fsrs-migration-check.mjs <copy>`. The check exits 1 if any row lacks a projection or the generations differ; `dueDayMatches` should equal the number of scheduled rows and `cumulativeDue.legacy` should equal `cumulativeDue.fsrs`. Words marked 标熟 leave automatic review by design; their old-release due counts are reported separately as `suspendedLegacyDue` and are not part of `cumulativeDue.legacy`. Learning days follow local 04:00 in each user's zone, DST days included.
+3. Migrate: stop the old instance, start the new one and wait for `/api/health/ready` (readiness runs the projection), or run `fsrs-migrate.mjs` on the stopped database first.
+4. Verify: `node backend/scripts/fsrs-migration-check.mjs <DATABASE_FILE>` (read-only, safe while serving).
+5. Roll back: stop the new instance and start the previous image on the same database; it ignores the new columns and metadata. Restoring `backups/pre-fsrs.sqlite` is only needed if the database itself is damaged; restoring it discards everything learned after the upgrade.
+

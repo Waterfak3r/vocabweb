@@ -26,6 +26,8 @@ export type StudySummary = {
 }
 
 const CLIENT_ID_KEY = storageKey('client-id', 1)
+let memoryClientId = ''
+let storageUnavailable = false
 
 function newClientId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -36,16 +38,31 @@ function newClientId() {
 
 /** A stable anonymous identifier lets the backend keep a learner's daily record. */
 export function getStudyClientId() {
+  let candidate = ''
   try {
-    const existing = window.localStorage.getItem(CLIENT_ID_KEY)?.trim()
-    if (existing) return existing
+    const storage = typeof window === 'undefined' ? undefined : window.localStorage
+    if (!storage) {
+      storageUnavailable = true
+      if (!memoryClientId) memoryClientId = newClientId()
+      return memoryClientId
+    }
+    const existing = storage.getItem(CLIENT_ID_KEY)?.trim()
+    if (existing) {
+      storageUnavailable = false
+      memoryClientId = existing
+      return existing
+    }
 
-    const clientId = newClientId()
-    window.localStorage.setItem(CLIENT_ID_KEY, clientId)
-    return clientId
+    candidate = storageUnavailable && memoryClientId ? memoryClientId : newClientId()
+    storage.setItem(CLIENT_ID_KEY, candidate)
+    storageUnavailable = false
+    memoryClientId = candidate
+    return candidate
   } catch {
     // Privacy-mode storage can fail; retaining an in-memory ID still keeps the request valid.
-    return newClientId()
+    storageUnavailable = true
+    if (!memoryClientId) memoryClientId = candidate || newClientId()
+    return memoryClientId
   }
 }
 
@@ -57,11 +74,14 @@ export function getStudyClientId() {
 export function setStudyClientId(value: string) {
   const clientId = value.trim()
   if (!clientId) return
+  memoryClientId = clientId
   try {
     window.localStorage.setItem(CLIENT_ID_KEY, clientId)
+    storageUnavailable = false
   } catch {
-    // Privacy-mode storage can fail; without persistence the header id simply
-    // reverts to a fresh anonymous id on the next read, which is acceptable.
+    // Privacy-mode storage can fail; keeping the in-memory id still preserves
+    // identity for the active page lifetime.
+    storageUnavailable = true
   }
 }
 
@@ -73,9 +93,10 @@ export function setStudyClientId(value: string) {
  * treated as proof of identity.
  */
 export function rotateStudyClientId() {
-  let previous = ''
+  let previous = memoryClientId
   try {
-    previous = window.localStorage.getItem(CLIENT_ID_KEY)?.trim() ?? ''
+    const stored = window.localStorage.getItem(CLIENT_ID_KEY)?.trim() ?? ''
+    if (stored) previous = stored
   } catch {
     // A fresh in-memory value is still preferable when storage is unavailable.
   }
@@ -87,10 +108,13 @@ export function rotateStudyClientId() {
     clientId = fallback === previous ? `${fallback}-new` : fallback
   }
 
+  memoryClientId = clientId
   try {
     window.localStorage.setItem(CLIENT_ID_KEY, clientId)
+    storageUnavailable = false
   } catch {
     // The caller can still use the returned value for this page lifetime.
+    storageUnavailable = true
   }
   return clientId
 }
@@ -143,7 +167,9 @@ export function summarizeMyWordbooks(wordbooks: readonly MyWordbook[]): StudySum
   const now = new Date()
   const recent = mostRecentWordbook(wordbooks)
   const totalWords = wordbooks.reduce((sum, book) => sum + book.wordCount, 0)
-  const reviewDue = recent ? recent.progress.review + recent.progress.learning : 0
+  const reviewDue = recent
+    ? (recent.reviewDueCount ?? (recent.progress.review + recent.progress.learning))
+    : 0
   const dictationDue = recent ? recent.wordCount - recent.progress.unstudied : 0
   return {
     date: now.toISOString().slice(0, 10),

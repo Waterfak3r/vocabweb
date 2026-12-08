@@ -18,7 +18,7 @@ const KEY = storageKey('wordbook-filters', 1)
 const SORTS = new Set<WordbookSort>(['updated', 'name', 'count', 'progress'])
 
 export function readWordbookFilters(
-  storage: StorageLike = window.localStorage,
+  storage?: StorageLike,
 ): WordbookFilters {
   const value = readStorage<Partial<WordbookFilters>>(KEY, storage)
   if (!value || typeof value !== 'object') return { ...DEFAULT_WORDBOOK_FILTERS }
@@ -36,7 +36,7 @@ export function readWordbookFilters(
 
 export function writeWordbookFilters(
   filters: WordbookFilters,
-  storage: StorageLike = window.localStorage,
+  storage?: StorageLike,
 ): boolean {
   return writeStorage(KEY, filters, storage)
 }

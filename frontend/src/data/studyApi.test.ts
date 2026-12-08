@@ -17,6 +17,7 @@ function book(overrides: Partial<MyWordbook> & { id: string; updatedAt: string }
       levels: { l0: 0, l1: 0, l2: 0, l3: 0, l4: 0 },
     },
     reviewSchedule: overrides.reviewSchedule ?? DEFAULT_REVIEW_SCHEDULE,
+    ...(overrides.reviewDueCount !== undefined ? { reviewDueCount: overrides.reviewDueCount } : {}),
   }
 }
 
@@ -64,6 +65,24 @@ describe('summarizeMyWordbooks', () => {
     expect(summary.wordbookTotal).toBe(50)
     expect(summary.recent).toEqual({ title: '雅思核心', reviewDue: 13, mastered: 12, unstudied: 15 })
     expect(summary.updatedAt).toBe('2026-07-26T00:00:00.000Z')
+  })
+
+  it('prefers the server-computed reviewDueCount over learning + review totals', () => {
+    const summary = summarizeMyWordbooks([
+      book({
+        id: 'recent',
+        title: '雅思核心',
+        updatedAt: '2026-07-26T00:00:00.000Z',
+        wordCount: 40,
+        reviewDueCount: 0,
+        progress: {
+          mastered: 0, learning: 12, review: 5, unstudied: 23, percent: 14,
+          levels: { l0: 23, l1: 12, l2: 5, l3: 0, l4: 0 },
+        },
+      }),
+    ])
+    expect(summary.reviewDue).toBe(0)
+    expect(summary.recent?.reviewDue).toBe(0)
   })
 
   it('degrades to zeros with no recent book for an empty list', () => {

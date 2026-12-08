@@ -1,3 +1,4 @@
+import '../styles/account.css'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { AccountActivityHeatmap } from '../components/account/AccountActivityHeatmap'
@@ -316,13 +317,6 @@ export function AccountPage() {
         aside={user ? <a className="account-settings-link" href="#account-settings">账户设置</a> : undefined}
       />
 
-      <AccountStylePicker
-        theme={theme}
-        quickThemes={quickThemes}
-        onChange={selectTheme}
-        onQuickThemesChange={selectQuickThemes}
-      />
-
       {loading ? (
         <div className="account-loading" role="status" aria-label="正在加载账户资料">
           <span />
@@ -341,7 +335,14 @@ export function AccountPage() {
             </div>
           )}
         </div>
-      ) : (
+      ) : null}
+      {!loading && !user && <AccountStylePicker
+        theme={theme}
+        quickThemes={quickThemes}
+        onChange={selectTheme}
+        onQuickThemesChange={selectQuickThemes}
+      />}
+      {!loading && user && (
         <div className="account-profile">
           <section className="account-profile-hero" aria-label="账号摘要">
             <div className="account-avatar-editor">
@@ -415,6 +416,14 @@ export function AccountPage() {
               />
             </>
           )}
+
+          {/* Appearance is a device preference: it sits below the learner's own data. */}
+          <AccountStylePicker
+            theme={theme}
+            quickThemes={quickThemes}
+            onChange={selectTheme}
+            onQuickThemesChange={selectQuickThemes}
+          />
 
           <section className="account-settings" id="account-settings" aria-labelledby="account-settings-title">
             <header className="account-settings-header">

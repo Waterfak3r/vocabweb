@@ -1,3 +1,4 @@
+import '../../styles/collaboration.css'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { getWorkspaceApi, WorkspaceApiError, type CatalogContribution, type ContributionPreview } from '../../data/workspaceApi'
 import { useModalDialog } from '../../hooks/useModalDialog'

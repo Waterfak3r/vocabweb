@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_QUICK_THEMES,
   nextQuickTheme,
@@ -65,5 +65,21 @@ describe('themePreference', () => {
     expect(nextQuickTheme('dusk', quickThemes)).toBe('city-pop')
     expect(nextQuickTheme('city-pop', quickThemes)).toBe('dusk')
     expect(nextQuickTheme('paper', quickThemes)).toBe('dusk')
+  })
+
+  it('falls back safely when accessing window.localStorage throws SecurityError', () => {
+    const blockedWindow = {}
+    Object.defineProperty(blockedWindow, 'localStorage', {
+      get() { throw new DOMException('Blocked', 'SecurityError') },
+    })
+    vi.stubGlobal('window', blockedWindow)
+    try {
+      expect(readTheme()).toBe('paper')
+      expect(writeTheme('graphite')).toBe(false)
+      expect(readQuickThemes()).toEqual(DEFAULT_QUICK_THEMES)
+      expect(writeQuickThemes(['paper', 'dusk'])).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

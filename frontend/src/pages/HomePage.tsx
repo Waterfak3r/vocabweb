@@ -1,3 +1,4 @@
+import '../styles/seo-guide.css'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { WordResultCard } from '../components/word/WordResultCard'

@@ -92,6 +92,8 @@
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* ── Collect-to-wordbook (backend picker) ── */
@@ -99,14 +101,22 @@
 .collect-wrap {
   position: relative;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .collect-split {
   display: inline-flex;
   align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .collect-split .btn {
+  min-width: 0;
+  max-width: calc(100% - 2.2rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
@@ -1146,7 +1156,12 @@
   }
 
   .home-result .headword {
-    flex: 1;
+    flex: 1 1 100%;
+  }
+
+  .collect-menu {
+    left: 0;
+    max-width: calc(100vw - 2rem);
   }
 
   .headword-word {

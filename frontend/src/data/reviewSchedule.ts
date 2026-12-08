@@ -10,6 +10,16 @@ export type ReviewSchedule = {
   maxDays: number
 }
 
+/**
+ * Learning-day number in the browser's zone: days start at 04:00 local, like the server's
+ * per-user learning day. Calendar arithmetic keeps 23/25-hour DST days at exactly one day.
+ */
+export function localLearningDay(ms: number): number {
+  const local = new Date(ms)
+  const day = Date.UTC(local.getFullYear(), local.getMonth(), local.getDate()) / 86_400_000
+  return local.getHours() < 4 ? day - 1 : day
+}
+
 export const DEFAULT_REVIEW_SCHEDULE: ReviewSchedule = {
   learningDays: 1,
   familiarDays: 3,
@@ -25,6 +35,8 @@ export type ReviewScheduleEntry = {
   lastStudiedAt?: string
   reviewIntervalDays?: number
   nextReviewAt?: string
+  /** 标熟: kept out of automatic review until restored from word management. */
+  suspended?: boolean
 }
 
 const DAY_MS = 86_400_000
@@ -84,7 +96,7 @@ export function isReviewDue(
   schedule: ReviewSchedule = DEFAULT_REVIEW_SCHEDULE,
 ): boolean {
   const level = levelOf(entry)
-  if (level === 0) return false
+  if (level === 0 || entry.suspended) return false
   if (entry.nextReviewAt) {
     const due = Date.parse(entry.nextReviewAt)
     return !Number.isFinite(due) || now.getTime() >= due

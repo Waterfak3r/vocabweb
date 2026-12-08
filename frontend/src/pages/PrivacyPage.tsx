@@ -1,15 +1,20 @@
+import { useState } from 'react'
+import { ConfirmDialog } from '../components/ui/ActionDialog'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { clearBrowserPreferences } from '../data/privacyStorage'
 import { clearAllWordbookStudyCaches } from '../data/wordbookStudyCache'
 
 export function PrivacyPage() {
   useDocumentTitle('隐私说明')
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false)
 
-  function resetBrowserPreferences() {
-    if (!window.confirm('重置这台浏览器中的界面风格、其他偏好和本地缓存？匿名身份会保留，以免失去服务器词本的访问入口；账号和匿名服务器数据都不会删除。')) return
+  function confirmResetBrowserPreferences() {
+    setConfirmResetOpen(false)
     try {
-      clearBrowserPreferences(localStorage)
-      clearAllWordbookStudyCaches(localStorage)
+      clearBrowserPreferences(window.localStorage)
+      clearAllWordbookStudyCaches(window.localStorage)
+    } catch {
+      // Storage may be blocked in strict privacy mode.
     } finally {
       window.location.assign('/')
     }
@@ -42,13 +47,23 @@ export function PrivacyPage() {
         <h2>控制自己的数据</h2>
         <p>登录后可在“账户资料”页修改密码，或导出服务器保存的账号、头像、词书、学习记录、发布内容和留言；头像可单独移除，注销账号需要再次输入用户名和密码，并会删除头像、私人学习数据、会话和发布内容，同时匿名化留言。</p>
         <p>重置本机偏好不会删除服务器上的匿名或账号数据，也不会更换匿名身份；因此不会让仍在使用的匿名词本失去访问入口。</p>
-        <button type="button" onClick={resetBrowserPreferences}>重置本机偏好与缓存</button>
+        <button type="button" onClick={() => setConfirmResetOpen(true)}>重置本机偏好与缓存</button>
       </article>
 
       <article>
         <h2>必要存储</h2>
         <p>会话 Cookie 仅用于登录，具有 HttpOnly、SameSite 和生产环境 Secure 属性；本站没有广告跟踪器。界面风格、匿名身份、部分界面偏好和短期学习概览缓存保存在 localStorage，不使用非必要营销 Cookie。</p>
       </article>
+
+      <ConfirmDialog
+        open={confirmResetOpen}
+        title="重置本机偏好与缓存？"
+        body="重置这台浏览器中的界面风格、其他偏好和本地缓存？匿名身份会保留，以免失去服务器词本的访问入口；账号和匿名服务器数据都不会删除。"
+        confirmLabel="确认重置"
+        tone="danger"
+        onConfirm={confirmResetBrowserPreferences}
+        onCancel={() => setConfirmResetOpen(false)}
+      />
     </section>
   )
 }

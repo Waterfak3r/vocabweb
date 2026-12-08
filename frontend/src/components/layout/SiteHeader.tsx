@@ -12,10 +12,10 @@ import { IMPORT_DRAFT_QUERY_PARAM } from '../../data/importDraftStatus'
 import { useImportDraftBadge } from '../../hooks/useImportDraftBadge'
 
 const NAVIGATION = [
-  { to: '/', label: '查词', icon: 'search', end: true },
-  { to: '/marketplace', label: '单词广场', icon: 'grid' },
-  { to: '/wordbook', label: '我的单词本', icon: 'book' },
-  { to: '/messages', label: '留言', icon: 'feedback' },
+  { to: '/', label: '查词', short: '查词', icon: 'search', end: true },
+  { to: '/marketplace', label: '单词广场', short: '广场', icon: 'grid' },
+  { to: '/wordbook', label: '我的单词本', short: '词本', icon: 'book' },
+  { to: '/messages', label: '留言', short: '留言', icon: 'feedback' },
 ]
 
 function NavIcon({ name }: { name: string }) {
@@ -128,17 +128,21 @@ export function SiteHeader() {
       placeIndicator(true)
     } else {
       indicator.dataset.ready = 'false'
-      indicator.dataset.visible = 'false'
-      const fontsReady = document.fonts?.ready ?? Promise.resolve()
-      void fontsReady.then(() => {
-        if (!mounted) return
-        const hasActiveItem = placeIndicator(false)
-        // Commit the final font-dependent geometry before enabling transitions;
-        // otherwise the underline animates from fallback-font measurements.
-        void indicator.getBoundingClientRect()
-        indicator.dataset.ready = 'true'
-        indicator.dataset.visible = hasActiveItem ? 'true' : 'false'
+      const hasActiveItem = placeIndicator(false)
+      void indicator.getBoundingClientRect()
+      indicator.dataset.visible = hasActiveItem ? 'true' : 'false'
+      // Enable smooth sliding only after the first paint, and silently re-sync
+      // once custom web fonts finish loading without blocking initial visibility.
+      const raf = requestAnimationFrame(() => {
+        if (mounted) indicator.dataset.ready = 'true'
       })
+      const fontsReady = document.fonts?.ready
+      if (fontsReady) {
+        void fontsReady.then(() => {
+          if (mounted) placeIndicator(true)
+        })
+      }
+      void raf
     }
 
     const resizeObserver = typeof ResizeObserver === 'undefined'
@@ -363,66 +367,70 @@ export function SiteHeader() {
             {importDraftBadge.taskCount > 1 && <span className="import-status-count" aria-hidden="true"><span>{importDraftBadge.taskCount}</span></span>}
           </button>}
         </span>
-        {NAVIGATION.map(({ to, label, icon, end }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={end}
-            className={({ isActive }) =>
-              isActive ? 'nav-link active' : 'nav-link'
-            }
-          >
-            <NavIcon name={icon} />
-            {label}
-            {to === '/messages' && unreadMessages > 0 && <span className="nav-unread" aria-label={`${unreadMessages} 条未读回复`}>{unreadMessages > 99 ? '99+' : unreadMessages}</span>}
-          </NavLink>
-        ))}
-        <div ref={donationMenuRef} className={`donation-menu${donationOpen ? ' open' : ''}`}>
-          <button
-            ref={donationTriggerRef}
-            type="button"
-            className="nav-link nav-action donation-trigger"
-            aria-expanded={donationOpen}
-            aria-haspopup="dialog"
-            onClick={() => setDonationOpen((open) => !open)}
-          >
-            <NavIcon name="donation" />
-            打赏
-          </button>
-          <div className="donation-popover" role="dialog" aria-label="打赏">
-            <p>感谢支持</p>
-            {donationImageUrl && !donationImageFailed ? (
-              <img src={donationImageUrl} alt="打赏二维码" referrerPolicy="no-referrer" onError={() => setDonationImageFailed(true)} />
-            ) : (
-              <div className="donation-placeholder" role="img" aria-label="打赏码待配置">
-                <span aria-hidden="true">赏</span>
-                <small>打赏码待配置</small>
-              </div>
-            )}
-          </div>
+        <div className="nav-primary">
+          {NAVIGATION.map(({ to, label, short, icon, end }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={end}
+              className={({ isActive }) =>
+                isActive ? 'nav-link active' : 'nav-link'
+              }
+            >
+              <NavIcon name={icon} />
+              <span className="nav-label-full">{label}</span>
+              <span className="nav-label-short" aria-hidden="true">{short}</span>
+              {to === '/messages' && unreadMessages > 0 && <span className="nav-unread" aria-label={`${unreadMessages} 条未读回复`}>{unreadMessages > 99 ? '99+' : unreadMessages}</span>}
+            </NavLink>
+          ))}
         </div>
-        <button
-          type="button"
-          className="nav-link theme-toggle"
-          aria-label={themeActionLabel}
-          title={themeActionLabel}
-          onClick={toggleTheme}
-        >
-          <svg className="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="4.5" y="4.5" width="10" height="10" rx="1.5" />
-            <rect x="9.5" y="9.5" width="10" height="10" rx="1.5" />
-            {(theme === 'graphite' || theme === 'classic-dark') && <path d="m12.5 13.5 4 4M15 11l3 3" />}
-          </svg>
-          <span>风格</span>
-        </button>
-        <div ref={accountMenuRef} className="account-menu">
+        <div className="nav-utilities">
+          <div ref={donationMenuRef} className={`donation-menu${donationOpen ? ' open' : ''}`}>
+            <button
+              ref={donationTriggerRef}
+              type="button"
+              className="nav-link nav-action donation-trigger"
+              aria-expanded={donationOpen}
+              aria-haspopup="dialog"
+              onClick={() => setDonationOpen((open) => !open)}
+            >
+              <NavIcon name="donation" />
+              <span className="nav-util-label">打赏</span>
+            </button>
+            <div className="donation-popover" role="dialog" aria-label="打赏">
+              <p>感谢支持</p>
+              {donationImageUrl && !donationImageFailed ? (
+                <img src={donationImageUrl} alt="打赏二维码" referrerPolicy="no-referrer" onError={() => setDonationImageFailed(true)} />
+              ) : (
+                <div className="donation-placeholder" role="img" aria-label="打赏码待配置">
+                  <span aria-hidden="true">赏</span>
+                  <small>打赏码待配置</small>
+                </div>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="nav-link theme-toggle"
+            aria-label={themeActionLabel}
+            title={themeActionLabel}
+            onClick={toggleTheme}
+          >
+            <svg className="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="4.5" y="4.5" width="10" height="10" rx="1.5" />
+              <rect x="9.5" y="9.5" width="10" height="10" rx="1.5" />
+              {(theme === 'graphite' || theme === 'classic-dark') && <path d="m12.5 13.5 4 4M15 11l3 3" />}
+            </svg>
+            <span className="nav-util-label">风格</span>
+          </button>
+          <div ref={accountMenuRef} className="account-menu">
           <Link
             className={`nav-link account-trigger${pathname === '/account' ? ' active' : ''}`}
             to="/account"
             onClick={() => setAccountOpen(false)}
           >
             {user ? <UserAvatar username={user.username} avatarUrl={user.avatarUrl} size="sm" decorative /> : <NavIcon name="account" />}
-            账号
+            <span className="nav-util-label account-label">账号</span>
             {pendingContributions > 0 && <span className="nav-unread" aria-label={`${pendingContributions} 条待审核建议`}>{pendingContributions > 99 ? '99+' : pendingContributions}</span>}
           </Link>
           <button
@@ -477,6 +485,7 @@ export function SiteHeader() {
               )}
             </div>
           )}
+        </div>
         </div>
         <span ref={navIndicatorRef} className="nav-indicator" aria-hidden="true" />
       </nav>

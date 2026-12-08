@@ -99,8 +99,8 @@ test("SQLite durably reloads synchronized wordbook and global study settings", a
   const preferences: WordbookStudyPreferences = {
     plan: { newWords: 24, dictation: 16, backlogReviews: 50 },
     modes: {
-      new: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["self-rating", "meaning-choice"] },
-      review: { meaningPreference: "en", showExamples: true, showPhonetic: false, autoPlayAudio: true, exerciseTypes: ["self-rating", "meaning-choice"] },
+      new: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["self-rating", "meaning-choice"], exerciseTypesCustomized: true },
+      review: { meaningPreference: "en", showExamples: true, showPhonetic: false, autoPlayAudio: true, exerciseTypes: ["self-rating", "meaning-choice"], exerciseTypesCustomized: true },
       dictation: {
         meaningPreference: "zh",
         showExamples: false,
@@ -443,6 +443,222 @@ test("SQLite online backups are complete and pass integrity checks", async (t) =
   assert.deepEqual(inspection.pragma("foreign_key_check"), []);
   assert.equal((inspection.prepare("SELECT COUNT(*) AS count FROM study_events").get() as { count: number }).count, 1);
   assert.equal((inspection.prepare("SELECT COUNT(*) AS count FROM study_states").get() as { count: number }).count, 1);
-  assert.equal((inspection.prepare("SELECT COUNT(*) AS count FROM study_round_tasks").get() as { count: number }).count, 2);
+  assert.equal((inspection.prepare("SELECT COUNT(*) AS count FROM study_round_tasks").get() as { count: number }).count, 1);
   inspection.close();
+});
+
+test("direct SQL session, user lookup, password revocation, delete cascade, and client merge stay consistent", async (t) => {
+  const { databaseFile } = await fixture(t);
+  let clock = new Date("2026-04-01T08:00:00.000Z");
+  const store = new SqliteStudyStore(databaseFile, { now: () => clock });
+  try {
+    const anonClient = "anon-merge-source";
+    const accountClient = "account-merge-home";
+    const anonBook = await store.createMyWordbook(anonClient, {
+      title: "Anon Book",
+      words: [{ word: "resilient", phonetic: "/rɪˈzɪliənt/", source: "user", zhMeaning: "a. 有弹性的", meanings: [{ pos: "adjective", definition: "able to recover" }] }],
+    });
+    const created = await store.createUser("AliceTester", "hash-v1", accountClient);
+    assert.equal(created.kind, "created");
+    if (created.kind !== "created") return;
+
+    await store.setUserAvatar(created.user.id, { mimeType: "image/png", dataBase64: AVATAR_BYTES.toString("base64") });
+    const byName = await store.getUserByUsername("alicetester");
+    const byId = await store.getUserById(created.user.id);
+    const byClient = await store.getUserByClientId(accountClient);
+    assert.equal(byName?.id, created.user.id);
+    assert.ok(byName?.avatarVersion);
+    assert.deepEqual(byId, byName);
+    assert.deepEqual(byClient, byName);
+
+    const expires = "2026-05-01T08:00:00.000Z";
+    await store.createSession("tok-a", created.user.id, expires);
+    await store.createSession("tok-b", created.user.id, expires);
+    await store.createSession("tok-expired", created.user.id, "2026-03-31T08:00:00.000Z");
+
+    assert.equal((await store.getSession("tok-a", clock))?.user.id, created.user.id);
+    assert.equal(await store.getSession("tok-expired", clock), null);
+
+    // Merge anonymous client data into the account home while active sessions exist.
+    await store.mergeClients(anonClient, accountClient);
+    assert.deepEqual((await store.listMyWordbooks(accountClient, false)).map((b) => b.title), ["Anon Book"]);
+    assert.equal((await store.listMyWordbooks(anonClient, false)).length, 0);
+    // Active sessions survive a BaseStore.mutate() merge untouched.
+    assert.equal((await store.getSession("tok-a", clock))?.user.id, created.user.id);
+    assert.equal((await store.getSession("tok-b", clock))?.user.id, created.user.id);
+
+    // Password change keeps tok-a and revokes tok-b.
+    const updated = await store.updateUserPassword(created.user.id, "hash-v2", "tok-a");
+    assert.equal(updated?.passwordHash, "hash-v2");
+    assert.equal((await store.getSession("tok-a", clock))?.user.passwordHash, "hash-v2");
+    assert.equal(await store.getSession("tok-b", clock), null);
+
+    // Explicit logout removes tok-a; fresh session is removed by user deletion cascade.
+    await store.deleteSession("tok-a");
+    assert.equal(await store.getSession("tok-a", clock), null);
+    await store.createSession("tok-c", created.user.id, expires);
+    assert.equal((await store.getSession("tok-c", clock))?.user.id, created.user.id);
+    assert.equal(await store.deleteUser(created.user.id), true);
+    assert.equal(await store.getSession("tok-c", clock), null);
+    assert.equal(await store.getUserById(created.user.id), null);
+    assert.equal(anonBook.wordCount, 1);
+  } finally {
+    store.close();
+  }
+});
+
+test("SQLite getDashboard, listWordPage, and deduplicated Chinese POS options match BaseStore semantics", async (t) => {
+  const { databaseFile } = await fixture(t);
+  let clock = new Date("2026-04-10T09:00:00.000Z");
+  const store = new SqliteStudyStore(databaseFile, { now: () => clock });
+  try {
+    const words = [
+      { word: "prevalent", phonetic: "/ˈprevələnt/", source: "user" as const, zhMeaning: "a. 普遍的, 流行的", meanings: [{ pos: "adjective", definition: "widespread in a particular area" }] },
+      { word: "prevent", phonetic: "/prɪˈvent/", source: "user" as const, zhMeaning: "vt. 预防, 阻止", meanings: [{ pos: "verb", definition: "keep from happening" }] },
+      { word: "preview", phonetic: "/ˈpriːvjuː/", source: "user" as const, zhMeaning: "n. 预览", meanings: [{ pos: "noun", definition: "an advance viewing" }] },
+      { word: "previous", phonetic: "/ˈpriːviəs/", source: "user" as const, zhMeaning: "先前的", meanings: [{ pos: "adjective", definition: "existing before in time" }] },
+    ];
+    const book = await store.createMyWordbook(CLIENT, { title: "Read Fast Path", words });
+    const pageAll = await store.listWordPage(CLIENT, book.id, { page: 1, pageSize: 2 });
+    assert.equal(pageAll?.total, 4);
+    assert.equal(pageAll?.totalPages, 2);
+    assert.equal(pageAll?.items.length, 2);
+    assert.deepEqual(pageAll?.levelCounts, { l0: 4, l1: 0, l2: 0, l3: 0, l4: 0 });
+
+    const firstWord = pageAll!.items[0]!;
+    await store.recordEvent(CLIENT, { kind: "new", wordbookId: book.id, wordId: firstWord.id, verdict: "know" });
+
+    const pageL1 = await store.listWordPage(CLIENT, book.id, { page: 1, pageSize: 10, level: 1 });
+    assert.equal(pageL1?.total, 1);
+    assert.equal(pageL1?.items[0]?.word, "prevalent");
+    const pageSearch = await store.listWordPage(CLIENT, book.id, { page: 1, pageSize: 10, q: "预览" });
+    assert.equal(pageSearch?.total, 1);
+    assert.equal(pageSearch?.items[0]?.word, "preview");
+
+    const dashboard = await store.getDashboard(CLIENT, book.id);
+    assert.equal(dashboard?.wordbook.wordCount, 4);
+    assert.equal(dashboard?.wordbook.progress.levels.l1, 1);
+    assert.equal(dashboard?.wordbook.reviewDueCount, 0);
+    assert.equal(dashboard?.todayPlan.new.completed, 1);
+    assert.equal(dashboard?.streakDays, 1);
+    assert.equal(dashboard?.recentActivity.length, 1);
+    assert.equal(dashboard?.recentActivity[0]?.levelAfter, 1);
+    assert.equal(dashboard?.recentActivity[0]?.pos, "adjective");
+    assert.equal(dashboard?.recentActivity[0]?.definition, "a. 普遍的, 流行的");
+    const listed = await store.listMyWordbooks(CLIENT, false);
+    assert.equal(listed[0]?.reviewDueCount, 0);
+
+    const studyPreferences: WordbookStudyPreferences = {
+      plan: { newWords: 20, dictation: 15, backlogReviews: 50 },
+      modes: {
+        new: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["meaning-choice"] },
+        review: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["meaning-choice"] },
+        dictation: {
+          meaningPreference: "zh",
+          showExamples: false,
+          showPhonetic: true,
+          autoPlayAudio: true,
+          underlineMistakes: true,
+          showMeaning: true,
+          showCharacterMask: false,
+        },
+      },
+    };
+    await store.updateMyWordbook(CLIENT, book.id, { studyPreferences });
+    const started = await store.startStudyRound(CLIENT, {
+      wordbookId: book.id,
+      mode: "new",
+      scope: "standard",
+    });
+    assert.ok(started);
+    const options = await store.getStudyRoundTaskOptions(CLIENT, started!.round.id, started!.round.queue[0]!.id, "zh");
+    assert.equal(options?.options.length, 4);
+    const prevalentOption = options?.options.find((o) => o.word === "prevalent");
+    const previousOption = options?.options.find((o) => o.word === "previous");
+    if (prevalentOption) assert.equal(prevalentOption.pos, "");
+    if (previousOption) assert.equal(previousOption.pos, "adjective");
+  } finally {
+    store.close();
+  }
+});
+
+test("SqliteStudyStore preserves late look-alike distractors in large alphabetical wordbooks", async (t) => {
+  const { databaseFile } = await fixture(t);
+  const store = new SqliteStudyStore(databaseFile, { now: () => new Date("2026-10-01T12:00:00.000Z") });
+  try {
+    const words = [
+      {
+        word: "transform",
+        phonetic: "/trænsˈfɔːrm/",
+        meanings: [{ pos: "verb", definition: "change completely" }],
+        zhMeaning: "转变；改造",
+        source: "user" as const,
+      },
+      ...Array.from({ length: 1_500 }, (_, index) => ({
+        word: `aba${String(index).padStart(4, "0")}wz`,
+        phonetic: "",
+        meanings: [{ pos: "noun", definition: `filler meaning ${index}` }],
+        zhMeaning: `填充词义 ${index}`,
+        source: "user" as const,
+      })),
+      {
+        word: "transport",
+        phonetic: "/trænˈspɔːrt/",
+        meanings: [{ pos: "verb", definition: "carry across" }],
+        zhMeaning: "运输；运送",
+        source: "user" as const,
+      },
+      {
+        word: "transplant",
+        phonetic: "/trænsˈplænt/",
+        meanings: [{ pos: "verb", definition: "move and plant elsewhere" }],
+        zhMeaning: "移植",
+        source: "user" as const,
+      },
+      {
+        word: "translate",
+        phonetic: "/trænsˈleɪt/",
+        meanings: [{ pos: "verb", definition: "render into another language" }],
+        zhMeaning: "翻译",
+        source: "user" as const,
+      },
+    ];
+    const book = await store.createMyWordbook(CLIENT, {
+      title: "Large Alphabetical Book",
+      words,
+    });
+    const studyPreferences: WordbookStudyPreferences = {
+      plan: { newWords: 20, dictation: 15, backlogReviews: 50 },
+      modes: {
+        new: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["meaning-choice"] },
+        review: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["meaning-choice"] },
+        dictation: {
+          meaningPreference: "zh",
+          showExamples: false,
+          showPhonetic: true,
+          autoPlayAudio: true,
+          underlineMistakes: true,
+          showMeaning: true,
+          showCharacterMask: false,
+        },
+      },
+    };
+    await store.updateMyWordbook(CLIENT, book.id, { studyPreferences });
+    const started = await store.startStudyRound(CLIENT, {
+      wordbookId: book.id,
+      mode: "new",
+      scope: "standard",
+    });
+    assert.ok(started);
+    const firstTask = started.round.queue[0]!;
+    assert.equal(started.round.currentWord?.word, "transform");
+    const options = await store.getStudyRoundTaskOptions(CLIENT, started.round.id, firstTask.id, "zh");
+    assert.ok(options);
+    assert.deepEqual(
+      options.options.map((item) => item.word).sort(),
+      ["transform", "translate", "transplant", "transport"],
+    );
+  } finally {
+    store.close();
+  }
 });

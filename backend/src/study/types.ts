@@ -84,6 +84,8 @@ export interface MyWordbook {
 export interface MyWordbookCard {
   id: string; title: string; description: string; sourceCatalogId?: string; sourceRevisionId?: string; category?: string; createdAt: string; updatedAt: string;
   wordCount: number; progress: WordbookProgress; reviewSchedule: ReviewSchedule;
+  /** Number of learned words currently due for review according to reviewSchedule. */
+  reviewDueCount?: number;
   studyPreferences?: WordbookStudyPreferences;
 }
 
@@ -240,6 +242,21 @@ export type LearningEventInput =
   | { kind: "flashcard"; wordbookId: string; word?: string; wordId?: string; verdict: LearningVerdict }
   | { kind: "dictation"; wordbookId: string; word?: string; wordId?: string; correct: boolean }
   | { kind: "mark"; wordbookId: string; word?: string; wordId?: string; level: WordLevel };
+/** FSRS memory captured in a compacted baseline. Absent on baselines written by the ladder-only release. */
+export interface FsrsRetainedState {
+  stability?: number;
+  difficulty?: number;
+  reps: number;
+  lapses: number;
+  suspended: boolean;
+  scheduledDays: number;
+  relearning: boolean;
+  lastReviewAt?: string;
+  dueAt?: string;
+  firstLearnedAt?: string;
+  levelReachedAt?: string;
+  pendingNew?: { at: string; grade: 1 | 2 | 3 | 4 };
+}
 export interface RetainedReviewState {
   levelReachedAt?: string;
   recognitionStreak: 0 | 1 | 2;
@@ -247,6 +264,8 @@ export interface RetainedReviewState {
   nextReviewAt?: string;
   easeFactor: number;
   relearning: boolean;
+  /** Additive FSRS snapshot; the legacy fields above keep their ladder meaning for rollback. */
+  fsrs?: FsrsRetainedState;
 }
 export type LearningEvent =
   | ({ kind: "new"; wordbookId: string; word: string; wordId: string; verdict?: LearningVerdict; id: string; occurredAt: string })
@@ -256,6 +275,11 @@ export type LearningEvent =
       kind: "mark"; wordbookId: string; word: string; wordId: string; level: WordLevel; id: string; occurredAt: string;
       /** Internal compacted baseline; never accepted from the public event endpoint or shown as activity. */
       retainedState?: RetainedReviewState;
+      /**
+       * FSRS: return a word marked as known to automatic review without resetting its memory.
+       * `level` still carries the word's current rung so older releases read a plain manual mark.
+       */
+      restore?: boolean;
     });
 export type WordLearningStatus = "new" | "learning" | "review" | "mastered";
 export interface LevelCounts { l0: number; l1: number; l2: number; l3: number; l4: number; }
@@ -280,14 +304,22 @@ export type StudyExerciseType = "self-rating" | "meaning-choice";
 export interface FlashcardDisplayPreferences extends StudyDisplayPreferences {
   /** At least one exercise is enabled. When both are selected, every word must pass both. */
   exerciseTypes: StudyExerciseType[];
+  /**
+   * Set once the learner picks exercise types explicitly. Stored preferences without it that still
+   * equal the old two-exercise default resolve to the new self-rating-only default.
+   */
+  exerciseTypesCustomized?: boolean;
 }
 export interface DictationDisplayPreferences extends StudyDisplayPreferences {
   underlineMistakes: boolean;
   showMeaning: boolean;
   showCharacterMask: boolean;
+  /** Consecutive correct spellings needed to finish a dictation word. Absent means 2. */
+  requiredStreak?: 1 | 2 | 3;
 }
 export interface WordbookStudyPreferences {
-  plan: { newWords: number; dictation: number; backlogReviews: number };
+  /** `groupSize` (absent = 20) caps how many words one review/new round contains. */
+  plan: { newWords: number; dictation: number; backlogReviews: number; groupSize?: number };
   modes: {
     new: FlashcardDisplayPreferences;
     review: FlashcardDisplayPreferences;
@@ -301,11 +333,14 @@ export interface PronunciationPreferences { accent: "gb" | "us"; }
 export interface SyncedStudySettings {
   shortcuts: StudyShortcutPreferences;
   pronunciation: PronunciationPreferences;
+  /** IANA zone used for the 04:00 learning-day boundary. Absent means Asia/Shanghai. */
+  timeZone?: string;
   updatedAt: string;
 }
 export interface UpdateStudySettingsInput {
   shortcuts?: StudyShortcutPreferences;
   pronunciation?: PronunciationPreferences;
+  timeZone?: string;
 }
 /**
  * A stored word plus its replayed proficiency. `levelReachedAt` is omitted while still at L0;
@@ -322,6 +357,8 @@ export type StudiedWord = WordbookWord & {
   nextReviewAt?: string;
   /** Legacy compatibility field; new learning now enters L1 after one honest recognition. */
   recognitionStreak: 0 | 1 | 2;
+  /** Marked as known and removed from automatic review; restorable in word management. */
+  suspended?: boolean;
 };
 export interface LearningQueueItem extends StudiedWord { status: WordLearningStatus; }
 
@@ -332,8 +369,8 @@ export interface StudyDashboard {
     review: { target: number; completed: number };
     dictation: { target: number; completed: number };
   };
-  /** Each entry carries the proficiency level the word held right after that event. */
-  recentActivity: Array<LearningEvent & { levelAfter: WordLevel }>;
+  /** Each entry carries the proficiency level the word held right after that event, plus brief meaning metadata. */
+  recentActivity: Array<LearningEvent & { levelAfter: WordLevel; pos?: string; definition?: string }>;
   calendar: Array<{ date: string; count: number; active: boolean }>;
   week: { newCount: number; reviewCount: number; dictationCount: number; total: number };
   streakDays: number;
@@ -401,10 +438,40 @@ export interface StudyRound {
   updatedAt: string;
   expiresAt: string;
   completedAt?: string;
+  /** Most recent answers first-in-last-out; each restores the round and retracts its events. */
+  undo?: StudyRoundUndoEntry[];
+}
+export interface StudyRoundUndoEntry {
+  /** The round revision right after the answer; undo applies only while the round is unchanged since. */
+  revisionAfter: number;
+  /** Learning events appended by that answer, removed again on undo. */
+  eventIds: string[];
+  previous: Pick<StudyRound, "queue" | "passedTaskKeys" | "completedWordIds" | "masteredWordIds" | "vagueWordIds" | "unknownWordIds"> & {
+    completedAt?: string;
+  };
+}
+/** When each self-rating answer would bring the word back. */
+export interface StudyReviewPreview {
+  unknown?: string;
+  vague?: string;
+  know?: string;
+  /** The word was already rated today; answering now only finishes it in this round. */
+  alreadyRatedToday: boolean;
+}
+export interface StudyRoundMistake {
+  wordId: string;
+  word: string;
+  pos?: string;
+  definition?: string;
+  verdict: "unknown" | "vague";
 }
 /** HTTP/store response view; the current word is derived and never persisted in the round. */
-export interface StudyRoundView extends StudyRound {
+export interface StudyRoundView extends Omit<StudyRound, "undo"> {
   currentWord: LearningQueueItem | null;
+  preview?: StudyReviewPreview;
+  canUndo: boolean;
+  /** Words missed or answered fuzzily in this round, for the end-of-group review. */
+  mistakes: StudyRoundMistake[];
 }
 export interface StartStudyRoundInput {
   wordbookId: string;
@@ -498,7 +565,8 @@ export interface UpdateWordInput {
   word?: string; zhMeaning?: string | null; phonetic?: string; audioUrl?: string | null; meanings?: StudyMeaning[];
 }
 export type UpdateWordResult = { kind: "updated"; word: StudiedWord } | { kind: "not-found" } | { kind: "duplicate" } | { kind: "lookup-failed" };
-export type BatchWordAction = "refresh-meanings" | "delete" | "mark-mastered";
+/** `restore-review` returns words marked as known to automatic review. */
+export type BatchWordAction = "refresh-meanings" | "delete" | "mark-mastered" | "restore-review";
 export interface BatchWordInput {
   action: BatchWordAction;
   wordIds: string[];
@@ -670,6 +738,8 @@ export interface StudyStore {
   ): Promise<StudyRoundTaskOptions | null>;
   rotateStudyRound(clientId: string, id: string, revision: number): Promise<StudyRoundMutationResult>;
   answerStudyRound(clientId: string, id: string, input: StudyRoundAnswerInput): Promise<StudyRoundMutationResult>;
+  /** Undo the latest answer when `revision` is still current. */
+  undoStudyRound(clientId: string, id: string, revision: number): Promise<StudyRoundMutationResult>;
   recordEvent(clientId: string, input: LearningEventInput): Promise<LearningEvent | null>;
   getDashboard(clientId: string, id: string): Promise<StudyDashboard | null>;
   getAccountStudyProfile(clientId: string): Promise<AccountStudyProfile>;

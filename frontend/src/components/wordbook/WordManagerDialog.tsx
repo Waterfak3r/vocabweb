@@ -51,7 +51,7 @@ type Props = {
   returnFocus?: HTMLElement | null
   onClose: () => void
   onSave: (id: string, patch: WordbookWordPatch) => Promise<void>
-  /** 标熟: marks the word 精通 (L4); adaptive long-term review can still schedule it later. */
+  /** 标熟: marks the word 精通 (L4) and removes it from automatic review until restored. */
   onMarkKnown?: (id: string, word: string) => Promise<void>
   onBatch: (action: BatchWordAction, ids: string[]) => Promise<BatchWordResult>
 }
@@ -118,6 +118,7 @@ const WordManagerListRow = memo(function WordManagerListRow({
         <span className="word-manager-list-head">
           <strong>{entry.word}</strong>
           <span className="word-manager-level" data-level={level}>{LEVEL_NAMES[level]}</span>
+          {entry.suspended && <span className="word-manager-suspended" title="已标熟：不再自动复习，可在右侧恢复">已标熟</span>}
         </span>
         <small>{entry.zhMeaning || entry.meanings[0]?.definition || '暂无释义'}</small>
       </button>
@@ -263,7 +264,7 @@ export function WordManagerDialog({
         const removed = new Set(result.succeededIds)
         setSelectedIds((current) => new Set([...current].filter((id) => !removed.has(id))))
       }
-      const actionLabel = action === 'refresh-meanings' ? '更新释义' : action === 'mark-mastered' ? '标熟' : '删除'
+      const actionLabel = action === 'refresh-meanings' ? '更新释义' : action === 'mark-mastered' ? '标熟' : action === 'restore-review' ? '恢复复习' : '删除'
       setBatchMessage(`${actionLabel}完成：成功 ${result.succeededIds.length} 个${result.failed.length ? `，失败 ${result.failed.length} 个` : ''}。`)
       setReloadVersion((version) => version + 1)
     } catch {
@@ -294,6 +295,20 @@ export function WordManagerDialog({
       setReloadVersion((version) => version + 1)
     } catch {
       setError('保存失败，请检查内容后重试。')
+    }
+  }
+
+  async function restoreSelected() {
+    if (!selected || batching) return
+    setBatching('restore-review')
+    setError('')
+    try {
+      await onBatch('restore-review', [selected.id])
+      setReloadVersion((version) => version + 1)
+    } catch {
+      setError('恢复复习失败，请稍后重试。')
+    } finally {
+      setBatching(null)
     }
   }
 
@@ -399,7 +414,17 @@ export function WordManagerDialog({
               {word !== selected.word && <p className="word-manager-note">修改英文词头后，后台只会重新匹配这一条单词。</p>}
               {error && <p className="word-manager-error" role="alert">{error}</p>}
               <footer>
-                {onMarkKnown && levelOf(selected) < 4 && (
+                {selected.suspended && (
+                  <button
+                    type="button"
+                    className="word-manager-mark"
+                    disabled={saving || Boolean(batching)}
+                    onClick={() => { void restoreSelected() }}
+                  >
+                    恢复自动复习
+                  </button>
+                )}
+                {onMarkKnown && !selected.suspended && (
                   <button
                     type="button"
                     className="word-manager-mark"
@@ -422,6 +447,7 @@ export function WordManagerDialog({
             <div>
               <button type="button" disabled={Boolean(batching)} onClick={() => void runBatch('refresh-meanings')}>{batching === 'refresh-meanings' ? '更新中…' : '更新释义'}</button>
               <button type="button" disabled={Boolean(batching)} onClick={() => void runBatch('mark-mastered')}>{batching === 'mark-mastered' ? '标熟中…' : '批量标熟'}</button>
+              <button type="button" disabled={Boolean(batching)} onClick={() => void runBatch('restore-review')}>{batching === 'restore-review' ? '恢复中…' : '恢复复习'}</button>
               <button type="button" className="danger" disabled={Boolean(batching)} onClick={() => void runBatch('delete')}>{batching === 'delete' ? '删除中…' : '批量删除'}</button>
             </div>
           </footer>

@@ -343,8 +343,8 @@ async function main() {
     await owner.waitForFunction(() => document.documentElement.dataset.theme === "paper");
     assert.equal(await paperStyle.locator('input').isChecked(), true);
     step("账户页可选择六套风格并指定两套导航快切风格");
-    const dailyView = owner.getByRole("button", { name: "每日视图" });
-    const weeklyView = owner.getByRole("button", { name: "每周视图" });
+    const dailyView = owner.getByRole("button", { name: "按日视图" });
+    const weeklyView = owner.getByRole("button", { name: "按周视图" });
     const cumulativeView = owner.getByRole("button", { name: "累计视图" });
     assert.equal(await dailyView.getAttribute("aria-pressed"), "true");
     await weeklyView.click();
@@ -540,8 +540,16 @@ async function main() {
     await studyDialog.getByRole("button", { name: "关闭学习窗口" }).focus();
     await owner.keyboard.press("Shift+Tab");
     assert.equal(await studyDialog.evaluate((dialog) => dialog.contains(document.activeElement)), true);
-    await studyDialog.getByRole("button", { name: "认识", exact: true }).click();
-    await studyDialog.getByText("看词选义", { exact: false }).waitFor();
+    // Rating buttons carry the next-review date ("不认识 后天"), so match the verdict prefix.
+    const unknownButton = studyDialog.locator("button.study-verdict.unknown");
+    assert.match(await unknownButton.innerText(), /^不认识/);
+    await unknownButton.click();
+    await studyDialog.getByText("已记为不认识", { exact: true }).waitFor();
+    await studyDialog.getByRole("button", { name: /继续（Enter）/ }).click();
+    // The miss is saved, the word comes back for a retry in this round, and the answer can be undone.
+    await studyDialog.locator("button.study-verdict.unknown").waitFor();
+    await studyDialog.locator("button.study-undo:not([disabled])").waitFor();
+    await studyDialog.getByText(/已完成 0 \/ 1 词/).waitFor();
     await owner.waitForTimeout(200);
     await owner.keyboard.press("Escape");
     await studyDialog.waitFor({ state: "hidden" });
@@ -549,7 +557,8 @@ async function main() {
     assert.equal(await studyTrigger.evaluate((trigger) => trigger === document.activeElement), true);
     assert.notEqual(await owner.evaluate(() => document.body.style.overflow), "hidden");
 
-    const reviewTrigger = owner.locator(".quick-actions > button", { hasText: "复习巩固" });
+    // With nothing due yet, 最近学习 → 继续学习 is the review entry (the quick-action column is gone).
+    const reviewTrigger = owner.locator(".recent-study > header button", { hasText: "继续学习" });
     await reviewTrigger.click();
     const reviewDialog = owner.getByRole("dialog", { name: "复习巩固悬浮窗口" });
     await reviewDialog.waitFor();
@@ -588,8 +597,10 @@ async function main() {
       return localStorage.getItem("vocab-ielts:client-id:v1");
     });
     await owner.goto("/privacy");
-    owner.once("dialog", (dialog) => dialog.accept());
     await owner.getByRole("button", { name: "重置本机偏好与缓存" }).click();
+    const resetDialog = owner.getByRole("alertdialog", { name: "重置本机偏好与缓存？" });
+    await resetDialog.waitFor();
+    await resetDialog.getByRole("button", { name: "确认重置", exact: true }).click();
     await owner.waitForURL((url) => url.pathname === "/");
     const resetState = await owner.evaluate(() => ({
       clientId: localStorage.getItem("vocab-ielts:client-id:v1"),
@@ -734,15 +745,23 @@ async function main() {
     await guest.getByText(titles.public, { exact: true }).waitFor();
     step("匿名广场仅展示公开上传");
 
-    guest.once("dialog", (dialog) => dialog.accept(unlisted.shareCode));
     await guest.getByRole("button", { name: "从分享码导入" }).click();
+    const unlistedImportDialog = guest.getByRole("dialog", { name: "从分享码导入" });
+    await unlistedImportDialog.waitFor();
+    await unlistedImportDialog.getByLabel("分享码").fill(unlisted.shareCode);
+    await unlistedImportDialog.getByRole("button", { name: "导入", exact: true }).click();
+    await unlistedImportDialog.waitFor({ state: "hidden" });
     await guest.getByRole("status").filter({ hasText: `已导入「${titles.unlisted}」` }).waitFor();
     let guestBooks = await api(guest, "/api/my/wordbooks");
     assert(guestBooks.some((book) => book.title === titles.unlisted));
     step("另一匿名浏览器通过邀请码导入成功");
 
-    guest.once("dialog", (dialog) => dialog.accept(privateUpload.shareCode));
     await guest.getByRole("button", { name: "从分享码导入" }).click();
+    const privateImportDialog = guest.getByRole("dialog", { name: "从分享码导入" });
+    await privateImportDialog.waitFor();
+    await privateImportDialog.getByLabel("分享码").fill(privateUpload.shareCode);
+    await privateImportDialog.getByRole("button", { name: "导入", exact: true }).click();
+    await privateImportDialog.waitFor({ state: "hidden" });
     await guest.getByRole("status").filter({ hasText: "分享码未能同步" }).waitFor();
     guestBooks = await api(guest, "/api/my/wordbooks");
     assert(!guestBooks.some((book) => book.title === titles.private), "私密词本可被邀请码越权导入");

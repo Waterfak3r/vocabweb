@@ -1,4 +1,4 @@
-import { storageKey } from '../lib/storage'
+import { safeLocalStorage, storageKey } from '../lib/storage'
 
 export type StudyShortcutAction =
   | 'unknown'
@@ -61,10 +61,12 @@ export function normalizeStudyShortcuts(value: unknown): StudyShortcutPreference
 }
 
 export function readStudyShortcuts(
-  storage: Pick<Storage, 'getItem'> = window.localStorage,
+  storage?: Pick<Storage, 'getItem'>,
 ): StudyShortcutPreferences {
+  const target = storage ?? safeLocalStorage()
+  if (!target) return { ...DEFAULT_STUDY_SHORTCUTS }
   try {
-    return normalizeStudyShortcuts(JSON.parse(storage.getItem(KEY) ?? 'null'))
+    return normalizeStudyShortcuts(JSON.parse(target.getItem(KEY) ?? 'null'))
   } catch {
     return { ...DEFAULT_STUDY_SHORTCUTS }
   }
@@ -72,11 +74,13 @@ export function readStudyShortcuts(
 
 export function writeStudyShortcuts(
   value: StudyShortcutPreferences,
-  storage: Pick<Storage, 'setItem'> = window.localStorage,
+  storage?: Pick<Storage, 'setItem'>,
 ) {
   const normalized = normalizeStudyShortcuts(value)
+  const target = storage ?? safeLocalStorage()
+  if (!target) return normalized
   try {
-    storage.setItem(KEY, JSON.stringify(normalized))
+    target.setItem(KEY, JSON.stringify(normalized))
   } catch {
     // The active in-memory settings still work when storage is unavailable.
   }
