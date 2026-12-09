@@ -75,6 +75,8 @@ export function SiteHeader() {
   const [unreadMessages, setUnreadMessages] = useState(0)
   const [pendingContributions, setPendingContributions] = useState(0)
   const [donationOpen, setDonationOpen] = useState(false)
+  // The QR image (~60KB) is fetched only once someone reaches for the menu, not on every page load.
+  const [donationWanted, setDonationWanted] = useState(false)
   const [donationImageFailed, setDonationImageFailed] = useState(false)
   const [donationImageUrl, setDonationImageUrl] = useState('')
   const [donationSettingsOpen, setDonationSettingsOpen] = useState(false)
@@ -385,14 +387,19 @@ export function SiteHeader() {
           ))}
         </div>
         <div className="nav-utilities">
-          <div ref={donationMenuRef} className={`donation-menu${donationOpen ? ' open' : ''}`}>
+          <div
+            ref={donationMenuRef}
+            className={`donation-menu${donationOpen ? ' open' : ''}`}
+            onPointerEnter={() => setDonationWanted(true)}
+            onFocus={() => setDonationWanted(true)}
+          >
             <button
               ref={donationTriggerRef}
               type="button"
               className="nav-link nav-action donation-trigger"
               aria-expanded={donationOpen}
               aria-haspopup="dialog"
-              onClick={() => setDonationOpen((open) => !open)}
+              onClick={() => { setDonationWanted(true); setDonationOpen((open) => !open) }}
             >
               <NavIcon name="donation" />
               <span className="nav-util-label">打赏</span>
@@ -400,7 +407,9 @@ export function SiteHeader() {
             <div className="donation-popover" role="dialog" aria-label="打赏">
               <p>感谢支持</p>
               {donationImageUrl && !donationImageFailed ? (
-                <img src={donationImageUrl} alt="打赏二维码" referrerPolicy="no-referrer" onError={() => setDonationImageFailed(true)} />
+                donationWanted
+                  ? <img src={donationImageUrl} alt="打赏二维码" referrerPolicy="no-referrer" onError={() => setDonationImageFailed(true)} />
+                  : <div className="donation-placeholder" aria-hidden="true" />
               ) : (
                 <div className="donation-placeholder" role="img" aria-label="打赏码待配置">
                   <span aria-hidden="true">赏</span>

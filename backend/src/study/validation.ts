@@ -384,8 +384,12 @@ export function parseStudyRoundAnswer(value: unknown): StudyRoundAnswerInput | n
   // Clients that replay the round locally name the retry card themselves so both sides agree on the queue.
   const retryTaskId = value.retryTaskId === undefined ? undefined : parseWordId(value.retryTaskId);
   if (retryTaskId === null) return null;
+  // A bad answer age must not cost the answer itself: anything unusable just means "now".
+  const elapsedMs = typeof value.elapsedMs === "number" && Number.isFinite(value.elapsedMs) && value.elapsedMs > 0
+    ? Math.round(value.elapsedMs)
+    : undefined;
   return taskId && operationId && response && revision !== null
-    ? { taskId, operationId, response, revision, ...(retryTaskId ? { retryTaskId } : {}) }
+    ? { taskId, operationId, response, revision, ...(retryTaskId ? { retryTaskId } : {}), ...(elapsedMs ? { elapsedMs } : {}) }
     : null;
 }
 /** Up to this many queued answers/undos may arrive in one sync request. */

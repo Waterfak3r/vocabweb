@@ -65,7 +65,11 @@ for (const row of db.prepare("SELECT client_id, study_settings_json FROM clients
   let zone = "Asia/Shanghai";
   try {
     const parsed = row.study_settings_json ? JSON.parse(row.study_settings_json) : undefined;
-    if (typeof parsed?.timeZone === "string") zone = parsed.timeZone;
+    // Same fallback as the server's resolveTimeZone: an unknown zone schedules in Asia/Shanghai.
+    if (typeof parsed?.timeZone === "string") {
+      new Intl.DateTimeFormat("en-US", { timeZone: parsed.timeZone });
+      zone = parsed.timeZone;
+    }
   } catch { /* keep default */ }
   zones.set(row.client_id, zone);
 }

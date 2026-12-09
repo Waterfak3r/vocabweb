@@ -10,11 +10,50 @@ export type ReviewSchedule = {
   maxDays: number
 }
 
+/** The server's fallback when an account never reported a zone. */
+export const DEFAULT_ACCOUNT_TIME_ZONE = 'Asia/Shanghai'
+
+let accountTimeZone: string | null = null
+let accountDayFormat: Intl.DateTimeFormat | null = null
+
 /**
- * Learning-day number in the browser's zone: days start at 04:00 local, like the server's
- * per-user learning day. Calendar arithmetic keeps 23/25-hour DST days at exactly one day.
+ * The zone the server schedules this account's learning days in (its saved study-settings zone).
+ * Until it is known, learning days follow the browser's zone. Invalid zones are ignored.
+ */
+export function setAccountTimeZone(timeZone: string | null | undefined) {
+  if (!timeZone) {
+    accountTimeZone = null
+    accountDayFormat = null
+    return
+  }
+  if (timeZone === accountTimeZone) return
+  try {
+    accountDayFormat = new Intl.DateTimeFormat('en-US', {
+      timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', hourCycle: 'h23',
+    })
+    accountTimeZone = timeZone
+  } catch {
+    accountTimeZone = null
+    accountDayFormat = null
+  }
+}
+
+/**
+ * Learning-day number: days start at 04:00 in the account's zone (the browser's until that is
+ * known), like the server's per-user learning day. Calendar arithmetic keeps 23/25-hour DST
+ * days at exactly one day. Only differences and equality between two results are meaningful.
  */
 export function localLearningDay(ms: number): number {
+  if (accountDayFormat) {
+    const parts: Record<string, number> = {}
+    for (const part of accountDayFormat.formatToParts(ms)) {
+      if (part.type !== 'literal') parts[part.type] = Number(part.value)
+    }
+    if ([parts.year, parts.month, parts.day, parts.hour].every(Number.isFinite)) {
+      const day = Date.UTC(parts.year!, parts.month! - 1, parts.day!) / 86_400_000
+      return parts.hour! < 4 ? day - 1 : day
+    }
+  }
   const local = new Date(ms)
   const day = Date.UTC(local.getFullYear(), local.getMonth(), local.getDate()) / 86_400_000
   return local.getHours() < 4 ? day - 1 : day

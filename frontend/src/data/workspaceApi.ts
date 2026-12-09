@@ -354,6 +354,8 @@ export type StudyRoundSyncOperation =
     operationId: string
     revision: number
     retryTaskId?: string
+    /** Client epoch ms when answered; sent as an age (elapsedMs) so the server's clock decides the time. */
+    answeredAt?: number
   }
   | { type: 'undo'; operationId: string; revision: number }
 export type StudyRoundSyncResult = { applied: number; round: StudyRoundView }
@@ -1755,9 +1757,17 @@ export class WorkspaceApi {
    * 409/404 errors carry `details.applied` (and `details.round` for 409) so the caller knows what landed.
    */
   syncStudyRound(id: string, operations: StudyRoundSyncOperation[], options: { keepalive?: boolean } = {}) {
+    // Ages are measured on one clock (this device's) at send time, so a skewed device clock cancels out.
+    const sentAt = Date.now()
+    const wire = operations.map((op) => {
+      if (op.type !== 'answer' || op.answeredAt === undefined) return op
+      const { answeredAt, ...rest } = op
+      const elapsedMs = Math.round(sentAt - answeredAt)
+      return elapsedMs > 0 ? { ...rest, elapsedMs } : rest
+    })
     return this.json(
       `api/study/rounds/${encodeURIComponent(id)}/sync`,
-      { method: 'POST', body: JSON.stringify({ operations }), ...(options.keepalive ? { keepalive: true } : {}) },
+      { method: 'POST', body: JSON.stringify({ operations: wire }), ...(options.keepalive ? { keepalive: true } : {}) },
       parseStudyRoundSyncResult,
     )
   }

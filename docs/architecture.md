@@ -17,7 +17,7 @@ During development Vite proxies `/api` to Express. Production builds the SPA int
 ## Frontend
 
 - `frontend/src/main.tsx` installs global styles, `BrowserRouter`, and the application root.
-- `frontend/src/App.tsx` defines lazy-loaded routes inside the shared application shell.
+- `frontend/src/App.tsx` defines the routes inside the shared application shell; `pages/routePages.ts` declares each page with `lib/lazyPage.ts`. `main.tsx` waits (up to 800 ms) for the visited page's chunk before the first render, because React 19 holds content back for 300 ms+ once a Suspense fallback has shown; the main pages are prefetched at idle 3 s after `load` (skipped on Save-Data/2G). Router navigations run in transitions, so the current page stays up while a chunk loads.
 - `pages/` composes routed screens; `components/` contains reusable presentation and interaction; `features/` owns flashcard and dictation sessions.
 - `hooks/` coordinates UI lifecycle and state. Keep reusable domain rules in `domain/` and browser/infrastructure concerns in `data/` or `lib/`.
 - `data/` is the network and persistence boundary. API modules build URLs from `VITE_API_BASE`, include session credentials when required, and runtime-validate unknown JSON before returning typed values.
