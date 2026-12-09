@@ -212,29 +212,47 @@ export function SyncedFlashcardRound({
     setTodayPlan(null)
     try {
       // Answers from a previous group (or an earlier visit) must land before the server picks words.
-      if (syncerRef.current && !(await syncerRef.current.flushAll())) {
+      // false with nothing pending means a conflict replaced the queue (already reported): go on.
+      const previous = syncerRef.current
+      if (previous && !(await previous.flushAll()) && previous.pending > 0) {
         if (mountedRef.current) setError('本组进度还没保存好，联网后再开始下一组。')
         return
       }
-      await flushStoredStudyOutbox(api)
+      // A resumed round must start from the server's state after every stored answer, never
+      // underneath ops it has not applied yet (they would conflict with the next answer).
+      if (!(await flushStoredStudyOutbox(api))) {
+        if (mountedRef.current) setError('上次的学习进度还没保存好，联网后再开始。')
+        return
+      }
       const result = await api.startStudyRound(wordbookId, mode, scope)
       if (!mountedRef.current) return
       wordsRef.current = new Map()
       previewsRef.current = new Map()
-      rememberWords(result.round)
       attachSyncer(result.round.id)
+      let round = result.round
+      const syncer = syncerRef.current
+      if (syncer && syncer.pending > 0) {
+        // Another tab queued answers for this round meanwhile: deliver them, then load the result.
+        if (!(await syncer.flushAll()) && syncer.pending > 0) {
+          if (mountedRef.current) setError('上次的学习进度还没保存好，联网后再开始。')
+          return
+        }
+        round = await api.getStudyRound(round.id)
+        if (!mountedRef.current) return
+      }
+      rememberWords(round)
       setSession({
-        base: result.round,
-        progress: progressOf(result.round),
+        base: round,
+        progress: progressOf(round),
         rated: new Set(),
         undo: [],
-        serverCanUndo: result.round.canUndo,
+        serverCanUndo: round.canUndo,
         reveal: null,
       })
       setFlipped(false)
       setOptionsByTask(new Map())
       optionRequests.current = new Set()
-      setResumeDecisionPending(result.resumed && result.round.queue.length > 0)
+      setResumeDecisionPending(result.resumed && round.queue.length > 0)
     } catch {
       if (mountedRef.current) setError('学习任务加载失败，请检查网络后重试。')
     } finally {
@@ -307,12 +325,17 @@ export function SyncedFlashcardRound({
     // Replay per card shown, not per re-render.
   }, [task?.id, preferences.autoPlayAudio, resumeDecisionPending, reveal === null])
 
-  const answer = useCallback((response: RoundResponse) => {
+  /**
+   * `shownTaskId` is the card the button or key belonged to when it was rendered. A second click or
+   * key press that lands before the next card is on screen targets a card the learner has not seen
+   * yet and is ignored, as is any rating while an answered card's meaning is still shown.
+   */
+  const answer = useCallback((response: RoundResponse, shownTaskId?: string) => {
     const state = sessionRef.current
     const syncer = syncerRef.current
-    if (!state || !syncer || busy) return
+    if (!state || !syncer || busy || state.reveal) return
     const front = state.progress.queue[0]
-    if (!front) return
+    if (!front || (shownTaskId !== undefined && shownTaskId !== front.id)) return
     const retryTaskId = newUuid()
     const applied = applyLocalAnswer({ ...state.progress, exerciseTypes: state.base.exerciseTypes }, response, retryTaskId, new Date().toISOString())
     if (!applied) return
@@ -342,12 +365,12 @@ export function SyncedFlashcardRound({
     if (applied.next.queue.length === 0) void syncer.flush()
   }, [busy, setSession])
 
-  const chooseOption = useCallback((option: StudyChoiceOption) => {
+  const chooseOption = useCallback((option: StudyChoiceOption, shownTaskId: string) => {
     const state = sessionRef.current
     const front = state?.progress.queue[0]
-    if (!state || !front || state.reveal || front.exercise !== 'meaning-choice') return
+    if (!state || !front || state.reveal || front.exercise !== 'meaning-choice' || front.id !== shownTaskId) return
     const options = optionsByTask.get(front.id) ?? []
-    answer(option.wordId === front.wordId ? 'correct' : 'incorrect')
+    answer(option.wordId === front.wordId ? 'correct' : 'incorrect', shownTaskId)
     const after = sessionRef.current
     if (after && after !== state) setSession({ ...after, reveal: { kind: 'choice', task: front, selected: option, options } })
   }, [answer, optionsByTask, setSession])
@@ -358,8 +381,11 @@ export function SyncedFlashcardRound({
     setBusy(true)
     setError('')
     try {
-      if (syncerRef.current && !(await syncerRef.current.flushAll())) {
-        setError('撤销暂未同步，请联网后重试。')
+      const syncer = syncerRef.current
+      if (syncer && !(await syncer.flushAll())) {
+        // Still queued: offline. Nothing queued: a conflict just replaced this round with another
+        // device's progress (and said so); undoing now would take back that device's answer.
+        if (syncer.pending > 0) setError('撤销暂未同步，请联网后重试。')
         return
       }
       const latest = sessionRef.current ?? state
@@ -478,7 +504,7 @@ export function SyncedFlashcardRound({
           action: () => {
             const index = meaningChoiceShortcutIndex(key)
             const option = index === null ? undefined : frontOptions?.[index]
-            if (option) chooseOption(option)
+            if (option) chooseOption(option, task.id)
           },
         })),
         { key: shortcuts.pronounce, action: pronounce },
@@ -487,10 +513,10 @@ export function SyncedFlashcardRound({
     }
     return [
       ...undoBinding,
-      { key: shortcuts.unknown, action: () => answer('unknown') },
-      { key: shortcuts.vague, action: () => answer('vague') },
+      { key: shortcuts.unknown, action: () => answer('unknown', task.id) },
+      { key: shortcuts.vague, action: () => answer('vague', task.id) },
       { key: shortcuts.pronounce, action: pronounce },
-      { key: shortcuts.known, action: () => answer('know') },
+      { key: shortcuts.known, action: () => answer('know', task.id) },
       { key: shortcuts.mastered, action: markMastered },
       { key: shortcuts.flip, action: () => setFlipped((value) => !value) },
     ]
@@ -529,9 +555,15 @@ export function SyncedFlashcardRound({
     const mistakes: StudyRoundMistake[] = []
     for (const [verdict, ids] of [['unknown', progress.unknownWordIds], ['vague', progress.vagueWordIds]] as const) {
       for (const wordId of ids) {
+        if (mistakes.some((item) => item.wordId === wordId)) continue
         const word = wordsRef.current.get(wordId)
-        if (!word || mistakes.some((item) => item.wordId === wordId)) continue
-        mistakes.push({ wordId, word: word.word, verdict, ...shortMeaning(word) })
+        if (word) {
+          mistakes.push({ wordId, word: word.word, verdict, ...shortMeaning(word) })
+          continue
+        }
+        // Answered before this window was opened: the server's summary still names it.
+        const known = base.mistakes.find((item) => item.wordId === wordId)
+        if (known) mistakes.push({ ...known, verdict })
       }
     }
     return <div className="workspace-session-summary synced-round-summary">
@@ -607,9 +639,9 @@ export function SyncedFlashcardRound({
           <span>下一词</span><b aria-hidden="true">Enter</b>
         </button>
       </div> : <div className="study-actions study-verdicts three-way">
-        <button className="study-verdict unknown" type="button" disabled={busy} onClick={() => answer('unknown')}><span>不认识</span><small className="study-verdict-due">{previewFor(preview, 'unknown')}</small><b aria-hidden="true">{shortcutLabel(shortcuts.unknown)}</b><i aria-hidden="true" /></button>
-        <button className="study-verdict vague" type="button" disabled={busy} onClick={() => answer('vague')}><span>模糊</span><small className="study-verdict-due">{previewFor(preview, 'vague')}</small><b aria-hidden="true">{shortcutLabel(shortcuts.vague)}</b><i aria-hidden="true" /></button>
-        <button className="study-verdict known" type="button" disabled={busy} onClick={() => answer('know')}><span>认识</span><small className="study-verdict-due">{previewFor(preview, 'know')}</small><b aria-hidden="true">{shortcutLabel(shortcuts.known)}</b><i aria-hidden="true" /></button>
+        <button className="study-verdict unknown" type="button" disabled={busy} onClick={() => answer('unknown', task?.id ?? '')}><span>不认识</span><small className="study-verdict-due">{previewFor(preview, 'unknown')}</small><b aria-hidden="true">{shortcutLabel(shortcuts.unknown)}</b><i aria-hidden="true" /></button>
+        <button className="study-verdict vague" type="button" disabled={busy} onClick={() => answer('vague', task?.id ?? '')}><span>模糊</span><small className="study-verdict-due">{previewFor(preview, 'vague')}</small><b aria-hidden="true">{shortcutLabel(shortcuts.vague)}</b><i aria-hidden="true" /></button>
+        <button className="study-verdict known" type="button" disabled={busy} onClick={() => answer('know', task?.id ?? '')}><span>认识</span><small className="study-verdict-due">{previewFor(preview, 'know')}</small><b aria-hidden="true">{shortcutLabel(shortcuts.known)}</b><i aria-hidden="true" /></button>
         {!flipped && <button className="study-flip" type="button" disabled={busy} onClick={() => setFlipped(true)}>翻面</button>}
         {ratedToday && <p className="study-next-review-hint">今天已经评过这个词，本次只完成练习，复习时间不变。</p>}
       </div>}
@@ -650,7 +682,7 @@ export function SyncedFlashcardRound({
               key={`${option.wordId}-${index}`}
               className={`${chosen ? 'selected' : ''}${feedbackClass}`}
               disabled={Boolean(selectedOption) || busy}
-              onClick={() => chooseOption(option)}
+              onClick={() => chooseOption(option, task?.id ?? '')}
             >
               <b>{String.fromCharCode(65 + index)}</b>
               <span><strong>{option.pos}</strong>{option.definition}</span>
@@ -660,7 +692,7 @@ export function SyncedFlashcardRound({
         </div>
       ) : <div className="meaning-choice-unavailable">
         <p>这个词还没有足够的可用释义，无法生成选择题。</p>
-        <Button disabled={busy} onClick={() => answer('correct')}>跳过本题并保留进度</Button>
+        <Button disabled={busy} onClick={() => answer('correct', task?.id ?? '')}>跳过本题并保留进度</Button>
       </div>}
       {selectedOption && <div className={`meaning-choice-feedback ${selectedCorrect ? 'correct' : 'incorrect'}`}>
         <strong>{selectedCorrect ? '选择正确' : '选择错误'}</strong>

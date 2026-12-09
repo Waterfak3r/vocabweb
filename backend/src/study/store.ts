@@ -301,6 +301,8 @@ export class StudyResourceLimitError extends Error {
 export abstract class BaseStore implements StudyStore {
   private statePromise: Promise<State> | undefined;
   private queue: Promise<void> = Promise.resolve();
+  /** Set while one sync batch applies its later operations (see syncStudyRound). */
+  private skipEventCompaction = false;
   protected constructor(
     protected readonly now: () => Date = () => new Date(),
     private readonly limits: StudyResourceLimits = DEFAULT_STUDY_RESOURCE_LIMITS,
@@ -1623,8 +1625,13 @@ export abstract class BaseStore implements StudyStore {
     const currentWord = currentWordId ? wordsById.get(currentWordId) : undefined;
     if (!book || (!currentWord && !detail)) return { ...view, currentWord: null };
     const context = this.fsrsContextFor(state, client, book);
-    const queuedIds = detail ? new Set(round.queue.map((task) => task.wordId)) : new Set(currentWord ? [currentWord.id] : []);
-    // Bucket once: a detailed view replays every queued word.
+    // A detailed view carries every word of the round, not just the queued ones: a resumed window
+    // needs answered words for its mistakes summary, and an undo on another device can put them
+    // back in the queue.
+    const queuedIds = detail
+      ? new Set([...round.queue.map((task) => task.wordId), ...round.wordIds])
+      : new Set(currentWord ? [currentWord.id] : []);
+    // Bucket once: a detailed view replays every word of the round.
     const eventsByWord = new Map<string, LearningEvent[]>();
     for (const event of client.events) {
       if (event.wordbookId !== book.id || !queuedIds.has(event.wordId)) continue;
@@ -1998,22 +2005,30 @@ export abstract class BaseStore implements StudyStore {
    * a conflict stay committed; `applied` tells the client how many of its operations are now durable.
    */
   async syncStudyRound(clientId: string, id: string, operations: StudyRoundSyncOperation[]): Promise<StudyRoundSyncResult> {
-    return await this.mutateClient(clientId, (state) => {
+    return await this.mutateClient(clientId, (state): StudyRoundSyncResult => {
       const client = this.client(state, clientId);
       const round = client.studyRounds.find((item) => item.id === id);
       if (!round) return { kind: "not-found", applied: 0 };
       let applied = 0;
-      for (const operation of operations) {
-        const outcome = operation.type === "answer"
-          ? this.applyRoundAnswer(state, client, round, operation)
-          : this.applyRoundUndo(client, round, operation.revision, operation.operationId);
-        if (outcome === "not-found") {
-          return applied ? { kind: "conflict", applied, round: this.studyRoundView(state, client, round) } : { kind: "not-found", applied };
+      this.skipEventCompaction = false;
+      try {
+        for (const operation of operations) {
+          const outcome = operation.type === "answer"
+            ? this.applyRoundAnswer(state, client, round, operation)
+            : this.applyRoundUndo(client, round, operation.revision, operation.operationId);
+          // A conflict hands the client a different queue: send every word and preview it may need.
+          if (outcome === "not-found") {
+            return applied ? { kind: "conflict", applied, round: this.studyRoundView(state, client, round, true) } : { kind: "not-found", applied };
+          }
+          if (outcome === "conflict") return { kind: "conflict", applied, round: this.studyRoundView(state, client, round, true) };
+          applied += 1;
+          // Compacting old history once per batch is enough: every op in it shares the same cutoff.
+          this.skipEventCompaction = true;
         }
-        if (outcome === "conflict") return { kind: "conflict", applied, round: this.studyRoundView(state, client, round) };
-        applied += 1;
+        return { kind: "updated", applied, round: this.studyRoundView(state, client, round) };
+      } finally {
+        this.skipEventCompaction = false;
       }
-      return { kind: "updated", applied, round: this.studyRoundView(state, client, round) };
     });
   }
   private rememberRoundOperation(round: StudyRound, operationId: string): void {
@@ -2657,7 +2672,7 @@ export abstract class BaseStore implements StudyStore {
   ): LearningEvent {
     const now = this.now();
     const bookOf = (wordbookId: string) => client.wordbooks.find((candidate) => candidate.id === wordbookId);
-    client.events = compactLearningEvents(
+    if (!this.skipEventCompaction) client.events = compactLearningEvents(
       client.events,
       now.getTime() - RETENTION_MS,
       (wordbookId) => reviewScheduleOf(bookOf(wordbookId) ?? {}),

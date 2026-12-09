@@ -11,6 +11,7 @@ import {
 import { getWorkspaceApi, type AuthUser } from '../data/workspaceApi'
 import { rotateStudyClientId, setStudyClientId } from '../data/studyApi'
 import { clearAllWordbookStudyCaches } from '../data/wordbookStudyCache'
+import { flushStudyOutboxBeforeIdentityChange } from '../data/studyRoundOutbox'
 import { readStorage, removeStorage, writeStorage } from '../lib/storage'
 
 /**
@@ -48,7 +49,14 @@ export async function completeLogout(
   rotateAnonymousId: () => unknown = rotateStudyClientId,
   reload: () => void = () => window.location.reload(),
   clearStudyCache: () => void = clearAllWordbookStudyCaches,
+  deliverQueuedAnswers: () => Promise<void> = async () => {
+    const api = getWorkspaceApi()
+    if (api) await flushStudyOutboxBeforeIdentityChange(api)
+  },
 ) {
+  // Study answers still queued go out while the session can still send them; anything left
+  // stays stored under this account and is resent when it signs in again.
+  await deliverQueuedAnswers()
   await endServerSession()
   setSignedInUiHint(false)
   clearStudyCache()
@@ -119,6 +127,8 @@ function useAuthState(): UseAuth {
     async (username: string, password: string) => {
       const api = getWorkspaceApi()
       if (!api) throw new Error('后端未配置。')
+      // Queued study answers must reach the anonymous rounds before they are merged into the account.
+      await flushStudyOutboxBeforeIdentityChange(api)
       const account = await api.login(username, password)
       adopt(account)
       return account
@@ -130,6 +140,7 @@ function useAuthState(): UseAuth {
     async (username: string, password: string) => {
       const api = getWorkspaceApi()
       if (!api) throw new Error('后端未配置。')
+      await flushStudyOutboxBeforeIdentityChange(api)
       const account = await api.register(username, password)
       adopt(account)
       return account

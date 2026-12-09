@@ -48,9 +48,12 @@ describe('completeLogout', () => {
     const rotate = vi.fn(() => { order.push('rotate') })
     const reload = vi.fn(() => { order.push('reload') })
 
-    await completeLogout(endServerSession, rotate, reload, clearCache)
+    const deliver = vi.fn(async () => { order.push('deliver queued answers') })
 
-    expect(order).toEqual(['server', 'clear', 'rotate', 'reload'])
+    await completeLogout(endServerSession, rotate, reload, clearCache, deliver)
+
+    // Queued study answers go out while the session can still send them (review P1-2).
+    expect(order).toEqual(['deliver queued answers', 'server', 'clear', 'rotate', 'reload'])
     expect(readSignedInUiHint()).toBe(false)
   })
 
@@ -61,7 +64,7 @@ describe('completeLogout', () => {
     const rotate = vi.fn()
     const reload = vi.fn()
 
-    await expect(completeLogout(async () => { throw failure }, rotate, reload)).rejects.toBe(failure)
+    await expect(completeLogout(async () => { throw failure }, rotate, reload, undefined, async () => undefined)).rejects.toBe(failure)
     expect(rotate).not.toHaveBeenCalled()
     expect(reload).not.toHaveBeenCalled()
     expect(readSignedInUiHint()).toBe(true)

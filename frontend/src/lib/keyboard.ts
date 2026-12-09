@@ -58,7 +58,8 @@ export function matchShortcut(
     )
     if (!allowed) return false
     event.preventDefault()
-    allowed.action()
+    // A held key auto-repeats: one press, one action (holding 认识 must not rate a run of cards).
+    if (!event.repeat) allowed.action()
     return true
   }
 
@@ -66,7 +67,7 @@ export function matchShortcut(
     const ctrlMatch = Boolean(shortcut.ctrl) === (event.ctrlKey || event.metaKey)
     if (shortcut.key === event.key.toLowerCase() && ctrlMatch) {
       event.preventDefault()
-      shortcut.action()
+      if (!event.repeat) shortcut.action()
       return true
     }
   }

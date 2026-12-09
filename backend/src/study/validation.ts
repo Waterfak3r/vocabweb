@@ -370,6 +370,8 @@ export function parseStartStudyRound(value: unknown): StartStudyRoundInput | nul
   if (!wordbookId || !mode || !scope || (mode === "new" && scope !== "standard")) return null;
   return { wordbookId, mode, scope };
 }
+/** Oldest answer age a sync may claim: one study-round lifetime. */
+export const MAX_ANSWER_AGE_MS = 24 * 60 * 60 * 1000;
 export function parseStudyRoundAnswer(value: unknown): StudyRoundAnswerInput | null {
   if (!isJsonObject(value)) return null;
   const taskId = parseWordId(value.taskId);
@@ -384,9 +386,11 @@ export function parseStudyRoundAnswer(value: unknown): StudyRoundAnswerInput | n
   // Clients that replay the round locally name the retry card themselves so both sides agree on the queue.
   const retryTaskId = value.retryTaskId === undefined ? undefined : parseWordId(value.retryTaskId);
   if (retryTaskId === null) return null;
-  // A bad answer age must not cost the answer itself: anything unusable just means "now".
+  // A bad answer age must not cost the answer itself: anything unusable just means "now". Ages are
+  // capped at one round lifetime (a day): no real queue is older, and a forged or clock-jumped age
+  // cannot move an answer several learning days back.
   const elapsedMs = typeof value.elapsedMs === "number" && Number.isFinite(value.elapsedMs) && value.elapsedMs > 0
-    ? Math.round(value.elapsedMs)
+    ? Math.min(Math.round(value.elapsedMs), MAX_ANSWER_AGE_MS)
     : undefined;
   return taskId && operationId && response && revision !== null
     ? { taskId, operationId, response, revision, ...(retryTaskId ? { retryTaskId } : {}), ...(elapsedMs ? { elapsedMs } : {}) }

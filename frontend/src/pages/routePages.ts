@@ -43,5 +43,5 @@ export function preloadRoute(pathname: string): Promise<void> {
 
 /** The pages most visits move between; small chunks (~50KB gzip together). */
 export function prefetchPrimaryPages() {
-  for (const page of [WordbookPage, HomePage, MarketplacePage]) void page.preload().catch(() => undefined)
+  for (const page of [WordbookPage, HomePage, MarketplacePage]) void page.preload({ background: true }).catch(() => undefined)
 }

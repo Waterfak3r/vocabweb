@@ -60,14 +60,36 @@ function comparable(round: Progress) {
 for (const exerciseTypes of [["self-rating"], ["self-rating", "meaning-choice"]] as const) {
   test(`frontend round engine matches the server for random sessions (${exerciseTypes.join(" + ")})`, async () => {
     const engine = await import(enginePath) as Engine;
-    const totals = { steps: 0, undos: 0, sentUndos: 0, misses: 0 };
+    const totals = { steps: 0, undos: 0, sentUndos: 0, misses: 0, reviewRounds: 0 };
     for (let seed = 1; seed <= 25; seed += 1) {
       const random = rng(seed * 7919 + exerciseTypes.length);
-      const store = new InMemoryStudyStore();
+      let clock = Date.parse("2026-08-02T02:00:00.000Z");
+      const store = new InMemoryStudyStore({ now: () => new Date(clock) });
       const words = Array.from({ length: 6 + Math.floor(random() * 6) }, (_, index) => entry(`contract${String.fromCharCode(97 + index)}${seed}`.replace(/\d/g, (digit) => String.fromCharCode(97 + Number(digit)))));
       const book = await store.createMyWordbook(CLIENT, { title: `Contract ${seed}`, words });
       await store.updateMyWordbook(CLIENT, book.id, { studyPreferences: preferences([...exerciseTypes]) });
-      const started = (await store.startStudyRound(CLIENT, { wordbookId: book.id, mode: random() < 0.5 ? "new" : "new" }))!.round;
+      const mode = seed % 2 ? "review" : "new";
+      if (mode === "review") {
+        // Learn every word once, then come back when all of them are due.
+        let learning = (await store.startStudyRound(CLIENT, { wordbookId: book.id, mode: "new" }))!.round;
+        while (learning.queue.length) {
+          const task = learning.queue[0]!;
+          const result = await store.syncStudyRound(CLIENT, learning.id, [{
+            type: "answer", taskId: task.id, operationId: randomUUID(), revision: learning.revision,
+            response: task.exercise === "meaning-choice" ? "correct" : "know",
+          }]);
+          assert(result.kind === "updated");
+          learning = result.round;
+        }
+        // Just past the latest due time: every word is in the regular (not backlog) review lane.
+        const dues = (await store.listWords(CLIENT, book.id))!.map((word) => Date.parse(word.nextReviewAt ?? ""));
+        clock = Math.max(...dues.filter(Number.isFinite)) + 60 * 60 * 1000;
+      }
+      const started = (await store.startStudyRound(CLIENT, { wordbookId: book.id, mode }))!.round;
+      if (mode === "review") {
+        assert.ok(started.queue.length > 0, `seed ${seed}: review round is empty`);
+        totals.reviewRounds += 1;
+      }
 
       let local: Progress = engine.progressOf(started);
       const undoStack: Array<{ before: Progress; operationId: string }> = [];
@@ -131,6 +153,6 @@ for (const exerciseTypes of [["self-rating"], ["self-rating", "meaning-choice"]]
       assert.deepEqual(comparable(final), comparable(local), `seed ${seed}: final state differs`);
     }
     // Guard against a vacuous run: the sessions must exercise misses and both undo paths.
-    assert.ok(totals.steps > 200 && totals.misses > 20 && totals.undos > 20 && totals.sentUndos > 5, JSON.stringify(totals));
+    assert.ok(totals.steps > 200 && totals.misses > 20 && totals.undos > 20 && totals.sentUndos > 5 && totals.reviewRounds >= 12, JSON.stringify(totals));
   });
 }

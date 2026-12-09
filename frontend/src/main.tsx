@@ -2,7 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router'
 import App from './App'
-import { whenIdle } from './lib/lazyPage'
+import { handleChunkLoadError, whenIdle } from './lib/lazyPage'
 import { prefetchPrimaryPages, preloadRoute } from './pages/routePages'
 
 import '@fontsource-variable/source-serif-4'
@@ -19,12 +19,9 @@ import './styles/components.css'
 import './styles/word.css'
 import './styles/auth-shared.css'
 
-// A redeploy invalidates old hashed chunk names a stale tab still references;
-// reloading once picks up the new manifest instead of a dead lazy route.
-window.addEventListener('vite:preloadError', (event) => {
-  event.preventDefault()
-  window.location.reload()
-})
+// A redeploy invalidates old hashed chunk names a stale tab still references; reloading once
+// picks up the new manifest. Background prefetches and offline failures never reload.
+window.addEventListener('vite:preloadError', handleChunkLoadError)
 
 const root = createRoot(document.getElementById('root')!)
 let rendered = false

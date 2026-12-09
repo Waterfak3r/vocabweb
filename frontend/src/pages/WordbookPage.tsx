@@ -72,7 +72,7 @@ import {
 import { wordbookCsvFilename, wordbookToCsv } from '../data/wordbookExport'
 import { IMPORT_DRAFT_QUERY_PARAM } from '../data/importDraftStatus'
 import { getStudyClientId } from '../data/studyApi'
-import { flushStoredStudyOutbox, readOutbox } from '../data/studyRoundOutbox'
+import { flushStoredStudyOutbox, hasPendingStudyOutbox } from '../data/studyRoundOutbox'
 import {
   invalidateWordbookStudyCache,
   readCachedWordbookDashboard,
@@ -367,9 +367,12 @@ export function WordbookPage() {
   const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(true)
   const api = getWorkspaceApi()
-  // Study answers an earlier tab could not deliver (closed offline, crashed) go out on the next visit.
+  // Study answers an earlier tab could not deliver (closed offline, crashed) go out on the next visit;
+  // once they land, the progress shown (and cached) for this page is refreshed.
+  const outboxDeliveredRef = useRef<() => void>(() => undefined)
   useEffect(() => {
-    if (api && Object.keys(readOutbox()).length) void flushStoredStudyOutbox(api)
+    if (!api || !hasPendingStudyOutbox()) return
+    void flushStoredStudyOutbox(api).then(() => outboxDeliveredRef.current())
   }, [api])
   const [cacheClientId] = useState(() => getStudyClientId())
   const [dashboard, setDashboard] = useState<StudyDashboard | null>(null)
@@ -377,6 +380,8 @@ export function WordbookPage() {
   const [fullEntriesLoading, setFullEntriesLoading] = useState(false)
   const [dashboardLoading, setDashboardLoading] = useState(false)
   const [studyMode, setStudyMode] = useState<StudyMode | null>(null)
+  const studyOpenRef = useRef(false)
+  studyOpenRef.current = studyMode !== null
   // New learning and review can both switch from the daily deck to a voluntary ahead deck.
   const [studyScope, setStudyScope] = useState<StudyRoundScope>('standard')
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null)
@@ -557,7 +562,7 @@ export function WordbookPage() {
     setBookCategory('全部')
   }, [bookCategory, categories, loading])
 
-  const refreshMyWordbooks = useCallback(async (preferId?: string) => {
+  const refreshMyWordbooks = useCallback(async (preferId?: string, includeUploads = true) => {
     if (!api) {
       setBooks([])
       setLoading(false)
@@ -576,7 +581,7 @@ export function WordbookPage() {
       setLoading(false)
       void api.listFavorites().then(setFavoriteCatalog).catch(() => undefined)
       // Guests have no uploads; on first load the auth effect below fetches them once auth is known.
-      if (signedInRef.current) void api.listUploads().then(setUploadCatalog).catch(() => undefined)
+      if (includeUploads && signedInRef.current) void api.listUploads().then(setUploadCatalog).catch(() => undefined)
       return true
     } catch {
       setNotice('单词本加载失败，请确认后端服务可用后重试。')
@@ -588,7 +593,8 @@ export function WordbookPage() {
 
   // The book list does not depend on who is signed in (the session cookie decides server-side),
   // so it loads in parallel with the auth check instead of one round trip after it.
-  useEffect(() => { void refreshMyWordbooks() }, [refreshMyWordbooks])
+  // The first load leaves uploads to the auth effect below, which runs once auth is known.
+  useEffect(() => { void refreshMyWordbooks(undefined, false) }, [refreshMyWordbooks])
   useEffect(() => {
     signedInRef.current = Boolean(user)
     if (!api || authLoading) return
@@ -765,9 +771,23 @@ export function WordbookPage() {
     if (studyRefreshTimer.current !== null) window.clearTimeout(studyRefreshTimer.current)
     studyRefreshTimer.current = window.setTimeout(() => {
       studyRefreshTimer.current = null
+      // Answers can land after the study window closed (keepalive on exit): then the levels and
+      // the book card are stale too, not just the dashboard.
+      if (!studyOpenRef.current) {
+        studyProgressCommittedRef.current = false
+        invalidateFullEntries(wordbookId, false)
+        void refreshMyWordbooks(wordbookId)
+      }
       void refreshSelectedBook(wordbookId, 'dashboard')
     }, 120)
-  }, [refreshSelectedBook, selectedBook?.id])
+  }, [invalidateFullEntries, refreshMyWordbooks, refreshSelectedBook, selectedBook?.id])
+  outboxDeliveredRef.current = () => {
+    const wordbookId = selectedBookIdRef.current
+    if (!wordbookId) return
+    invalidateFullEntries(wordbookId, false)
+    void refreshMyWordbooks(wordbookId)
+    void refreshSelectedBook(wordbookId, 'dashboard')
+  }
 
   useEffect(() => () => {
     if (studyRefreshTimer.current !== null) {
