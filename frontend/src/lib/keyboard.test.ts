@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isCompactSearchLayout, meaningChoiceShortcutIndex, usesOnScreenKeyboard } from './keyboard'
+import { isCompactSearchLayout, matchShortcut, meaningChoiceShortcutIndex, usesOnScreenKeyboard } from './keyboard'
 
 describe('meaningChoiceShortcutIndex', () => {
   it('maps number and letter keys onto the four options', () => {
@@ -50,5 +50,26 @@ describe('usesOnScreenKeyboard', () => {
   it('is true on a coarse pointer (phone or tablet)', () => {
     stubMatchMedia((query) => query.includes('(pointer: coarse)'))
     expect(usesOnScreenKeyboard()).toBe(true)
+  })
+})
+
+describe('matchShortcut', () => {
+  const keydown = (key: string, repeat = false) => {
+    const event = { key, repeat, isComposing: false, altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, target: null, defaultPrevented: false, preventDefault() { this.defaultPrevented = true } }
+    return event as unknown as KeyboardEvent & { defaultPrevented: boolean }
+  }
+
+  it('runs a held key once: auto-repeats are swallowed, not acted on (review P1-5)', () => {
+    vi.stubGlobal('HTMLElement', class {})
+    const known = vi.fn()
+    const shortcuts = [{ key: '3', action: known }]
+    expect(matchShortcut(keydown('3'), shortcuts)).toBe(true)
+    for (let index = 0; index < 10; index += 1) {
+      const repeat = keydown('3', true)
+      expect(matchShortcut(repeat, shortcuts)).toBe(true)
+      expect(repeat.defaultPrevented).toBe(true)
+    }
+    expect(known).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
   })
 })

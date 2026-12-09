@@ -242,6 +242,35 @@ async function main() {
     assert.equal(flushed.revision, 7);
     step("关闭页面时排队的作答通过 keepalive 送达");
 
+    // 5. Holding a key down answers once; key repeat must not rate the next words too.
+    await createBook(checker, "holdbook", 6);
+    ({ dialog, roundId } = await openNewWords(checker, "holdbook"));
+    await checker.keyboard.down("3");
+    await checker.keyboard.down("3");
+    await checker.keyboard.down("3");
+    await checker.keyboard.up("3");
+    await dialog.getByText(/已完成 1 \/ 6 词/).waitFor();
+    await new Promise((done) => setTimeout(done, 400));
+    assert.equal(await dialog.getByText(/已完成 1 \/ 6 词/).count(), 1, "按住按键只应作答一次");
+    step("按住快捷键只作答一次（忽略自动重复）");
+
+    // 6. A background page prefetch that fails while offline must not reload the page.
+    const offlineContext = await browser.newContext({ baseURL: baseUrl, locale: "zh-CN" });
+    const offlinePage = await offlineContext.newPage();
+    let documentLoads = 0;
+    offlinePage.on("load", () => { documentLoads += 1; });
+    await offlinePage.goto("/");
+    await offlinePage.getByRole("heading").first().waitFor();
+    await offlinePage.evaluate(() => { window.__stayed = true; });
+    await offlineContext.setOffline(true);
+    const prefetchFailed = offlinePage.waitForEvent("requestfailed", { predicate: (request) => /\.js$/.test(new URL(request.url()).pathname), timeout: 15_000 });
+    await prefetchFailed;
+    await new Promise((done) => setTimeout(done, 2_000));
+    assert.equal(documentLoads, 1, "后台预取失败不应刷新页面");
+    assert.equal(await offlinePage.evaluate(() => window.__stayed === true), true, "页面状态应保留");
+    await offlineContext.close();
+    step("离线时后台预取失败不会整页刷新");
+
     assert.deepEqual(errors, []);
     step("无 console.error / pageerror");
   } finally {

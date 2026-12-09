@@ -292,3 +292,44 @@ test("queued answers keep their real time, clamped to the round start, the word'
   assert.equal(timeOf(round.queue[3]!.wordId, "new"), "2026-08-02T12:00:00.000Z");
   assert.equal((await store.getMyWordbook(CLIENT, book.id))?.updatedAt, "2026-08-02T12:00:00.000Z", "backdated answers never move the book back in time");
 });
+
+test("resumed rounds and conflicts carry every word of the round (review P1-6)", async () => {
+  const store = new InMemoryStudyStore();
+  const { book, round } = await startRound(store);
+  // Miss the first word, then pass it on its retry: it is answered and out of the queue.
+  let local: { queue: StudyRoundView["queue"]; revision: number } = { queue: round.queue, revision: round.revision };
+  const ops: StudyRoundSyncOperation[] = [];
+  const push = (op: Extract<StudyRoundSyncOperation, { type: "answer" }>) => { ops.push(op); local = predict(local, op); };
+  const missedWordId = round.queue[0]!.wordId;
+  push(answer(local, "unknown", randomUUID()));
+  while (local.queue.some((task) => task.wordId === missedWordId)) push(answer(local, "know"));
+  const synced = await store.syncStudyRound(CLIENT, round.id, ops);
+  assert.equal(synced.kind, "updated");
+
+  const resumed = (await store.startStudyRound(CLIENT, { wordbookId: book.id, mode: "new" }))!;
+  assert.equal(resumed.resumed, true);
+  const wordIds = new Set(resumed.round.words?.map((word) => word.id));
+  assert.ok(wordIds.has(missedWordId), "the answered (and missed) word is still described for the summary");
+  assert.equal(wordIds.size, round.wordIds.length);
+  assert.equal(Object.keys(resumed.round.previews ?? {}).length, round.wordIds.length);
+
+  // Another device undoes twice; this device's next answer conflicts and gets the whole round back.
+  for (let index = 0; index < 2; index += 1) {
+    const current = (await store.getStudyRound(CLIENT, round.id))!;
+    const undone = await store.syncStudyRound(CLIENT, round.id, [{ type: "undo", operationId: randomUUID(), revision: current.revision }]);
+    assert.equal(undone.kind, "updated");
+  }
+  const conflict = await store.syncStudyRound(CLIENT, round.id, [answer(local, "know")]);
+  assert.equal(conflict.kind, "conflict");
+  assert(conflict.kind === "conflict");
+  const conflictWords = new Set(conflict.round.words?.map((word) => word.id));
+  for (const task of conflict.round.queue) assert.ok(conflictWords.has(task.wordId), `conflict view describes queued word ${task.wordId}`);
+});
+
+test("an answer age is capped at one round lifetime (review P2-1)", async () => {
+  const { parseStudyRoundAnswer, MAX_ANSWER_AGE_MS } = await import("../src/study/validation.js");
+  const base = { taskId: randomUUID(), operationId: randomUUID(), response: "know", revision: 0 };
+  assert.equal(parseStudyRoundAnswer({ ...base, elapsedMs: 5 * 24 * 60 * 60 * 1000 })?.elapsedMs, MAX_ANSWER_AGE_MS);
+  assert.equal(parseStudyRoundAnswer({ ...base, elapsedMs: 90_000 })?.elapsedMs, 90_000);
+  assert.equal(parseStudyRoundAnswer({ ...base, elapsedMs: -5 })?.elapsedMs, undefined);
+});

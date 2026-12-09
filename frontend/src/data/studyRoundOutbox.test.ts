@@ -6,8 +6,11 @@ import {
   SYNC_MAX_DELAY_MS,
   StudyRoundSyncer,
   flushStoredStudyOutbox,
+  flushStudyOutboxBeforeIdentityChange,
+  hasPendingStudyOutbox,
   readOutbox,
   resetStudyOutboxMemory,
+  setStudyOutboxOwner,
   type SyncApi,
 } from './studyRoundOutbox'
 import { WorkspaceApiError, type StudyRoundSyncOperation, type StudyRoundView } from './workspaceApi'
@@ -59,9 +62,12 @@ function fakeApi() {
   return api
 }
 
+let owner = 'learner-a'
 beforeEach(() => {
   vi.useFakeTimers()
   resetStudyOutboxMemory()
+  owner = 'learner-a'
+  setStudyOutboxOwner(() => owner)
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -195,5 +201,125 @@ describe('study round outbox', () => {
     const callsBefore = api.calls.length
     expect(await flushStoredStudyOutbox(api, storage)).toBe(true)
     expect(api.calls.length).toBe(callsBefore)
+  })
+})
+
+describe('study round outbox (review fixes)', () => {
+  it('never retracts an answer a keepalive request may already have delivered (P1-1)', async () => {
+    const storage = memoryStorage()
+    const api = fakeApi()
+    const syncer = new StudyRoundSyncer(api, 'round-1', {}, storage)
+    const op = answer(0)
+    syncer.enqueue(op)
+    syncer.flushOnExit() // tab hidden: keepalive carries the answer, response not back yet
+    expect(api.calls.at(-1)?.keepalive).toBe(true)
+    expect(syncer.retract(op.operationId)).toBe(false)
+    // An unsent answer can still be taken back locally.
+    const later = answer(1)
+    syncer.enqueue(later)
+    expect(syncer.retract(later.operationId)).toBe(true)
+    syncer.dispose()
+  })
+
+  it('keeps a queue for its own identity only, and sends it once that identity is back (P1-2)', async () => {
+    const storage = memoryStorage()
+    const api = fakeApi()
+    const syncer = new StudyRoundSyncer(api, 'round-a', {}, storage)
+    syncer.enqueue(answer(0))
+    syncer.dispose()
+    expect(readOutbox(storage)['round-a']?.owner).toBe('learner-a')
+
+    owner = 'anonymous-after-logout'
+    expect(hasPendingStudyOutbox(storage)).toBe(false)
+    await expect(flushStoredStudyOutbox(api, storage)).resolves.toBe(true)
+    expect(api.calls).toHaveLength(0) // not sent (and refused) under the wrong identity
+    const foreign = new StudyRoundSyncer(api, 'round-a', {}, storage)
+    expect(foreign.pending).toBe(0)
+    foreign.dispose()
+    expect(readOutbox(storage)['round-a']?.ops).toHaveLength(1)
+
+    owner = 'learner-a'
+    await expect(flushStoredStudyOutbox(api, storage)).resolves.toBe(true)
+    expect(api.calls).toHaveLength(1)
+    expect(readOutbox(storage)['round-a']).toBeUndefined()
+  })
+
+  it('forgets a queue of another identity once it is too old to apply', async () => {
+    const storage = memoryStorage()
+    const api = fakeApi()
+    const syncer = new StudyRoundSyncer(api, 'round-a', {}, storage)
+    syncer.enqueue(answer(0))
+    syncer.dispose()
+    owner = 'someone-else'
+    await vi.advanceTimersByTimeAsync(8 * 24 * 60 * 60 * 1000)
+    await flushStoredStudyOutbox(api, storage)
+    expect(readOutbox(storage)['round-a']).toBeUndefined()
+    expect(api.calls).toHaveLength(0)
+  })
+
+  it('delivers queued answers before an identity change, but never waits forever', async () => {
+    const storage = memoryStorage()
+    const api = fakeApi()
+    const syncer = new StudyRoundSyncer(api, 'round-a', {}, storage)
+    syncer.enqueue(answer(0))
+    syncer.dispose()
+    await flushStudyOutboxBeforeIdentityChange(api, 4_000, storage)
+    expect(api.applied.size).toBe(1)
+    expect(hasPendingStudyOutbox(storage)).toBe(false)
+
+    const hanging: SyncApi = { syncStudyRound: () => new Promise(() => undefined) }
+    const stuck = new StudyRoundSyncer(hanging, 'round-b', {}, storage)
+    stuck.enqueue(answer(0))
+    stuck.dispose()
+    const done = vi.fn()
+    void flushStudyOutboxBeforeIdentityChange(hanging, 4_000, storage).then(done)
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(done).toHaveBeenCalled()
+    expect(readOutbox(storage)['round-b']?.ops).toHaveLength(1) // kept for later
+  })
+
+  it('does not let new answers keep pushing a backoff retry out (P2-3)', async () => {
+    const storage = memoryStorage()
+    const api = fakeApi()
+    const syncer = new StudyRoundSyncer(api, 'round-1', {}, storage)
+    api.setMode('offline')
+    for (let index = 0; index < 4; index += 1) {
+      syncer.enqueue(answer(index))
+      await vi.advanceTimersByTimeAsync(SYNC_MAX_DELAY_MS + 60_000)
+    }
+    const attempts = api.calls.length
+    api.setMode('ok') // the server is back, but no 'online' event fires
+    // Keep answering every 3s: the pending retry (at most 30s away) must still fire.
+    for (let tick = 0; tick < 12; tick += 1) {
+      syncer.enqueue(answer(10 + tick))
+      await vi.advanceTimersByTimeAsync(3_000)
+    }
+    expect(api.calls.length).toBeGreaterThan(attempts)
+    expect(api.applied.size).toBeGreaterThan(0)
+    syncer.dispose()
+  })
+
+  it('reports a conflict from flushAll so a server undo does not follow it (P2-4)', async () => {
+    const storage = memoryStorage()
+    const api = fakeApi()
+    const onRejected = vi.fn()
+    const syncer = new StudyRoundSyncer(api, 'round-1', { onRejected }, storage)
+    syncer.enqueue(answer(0))
+    syncer.enqueue(answer(1))
+    api.setMode('conflict')
+    await expect(syncer.flushAll()).resolves.toBe(false)
+    expect(syncer.pending).toBe(0)
+    expect(onRejected).toHaveBeenCalledOnce()
+    syncer.dispose()
+  })
+
+  it('flushes a backlog longer than three batches (P2-7)', async () => {
+    const storage = memoryStorage()
+    const api = fakeApi()
+    const syncer = new StudyRoundSyncer(api, 'round-1', {}, storage)
+    for (let index = 0; index < 450; index += 1) syncer.enqueue(answer(index))
+    await expect(syncer.flushAll()).resolves.toBe(true)
+    expect(api.applied.size).toBe(450)
+    syncer.dispose()
   })
 })
