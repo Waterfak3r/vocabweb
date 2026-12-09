@@ -488,6 +488,12 @@ export interface StudyRoundAnswerInput {
   revision: number;
   /** Id for the re-test card a miss inserts; lets a client predict the queue without waiting. */
   retryTaskId?: string;
+  /**
+   * How long ago (ms, by the client's own clock at send time) the answer was given. Queued and
+   * offline answers keep their real learning day; the server clamps it to the round and the word's
+   * previous event so per-word history stays in order. Absent means "now".
+   */
+  elapsedMs?: number;
 }
 /** One queued client action, applied in order by the batch sync endpoint. */
 export type StudyRoundSyncOperation =

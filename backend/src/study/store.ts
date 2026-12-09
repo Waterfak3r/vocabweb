@@ -2046,7 +2046,8 @@ export abstract class BaseStore implements StudyStore {
       ...(round.completedAt ? { completedAt: round.completedAt } : {}),
     };
     const eventIds: string[] = [];
-    const append = (event: LearningEventInput) => { eventIds.push(this.appendLearningEvent(state, client, book, target, event).id); };
+    const answeredAt = this.roundAnswerTime(client, round, book.id, target.id, input.elapsedMs);
+    const append = (event: LearningEventInput) => { eventIds.push(this.appendLearningEvent(state, client, book, target, event, answeredAt).id); };
 
     const passed = input.response === "know" || input.response === "correct";
     if (input.response === "mastered") {
@@ -2629,12 +2630,30 @@ export abstract class BaseStore implements StudyStore {
   private clientView(state: State, id: string): ClientData {
     return Object.hasOwn(state.clients, id) ? state.clients[id]! : defaultClient();
   }
+  /**
+   * When a queued answer really happened: now minus the client's reported age, but never before the
+   * round started or the word's latest event (per-word history must stay chronological), never after now.
+   */
+  private roundAnswerTime(client: ClientData, round: StudyRound, wordbookId: string, wordId: string, elapsedMs?: number): Date {
+    const now = this.now();
+    if (!elapsedMs) return now;
+    let floor = Date.parse(round.createdAt);
+    for (const event of client.events) {
+      if (event.wordId !== wordId || event.wordbookId !== wordbookId) continue;
+      const at = Date.parse(event.occurredAt);
+      if (at > floor) floor = at;
+    }
+    const at = Math.min(now.getTime(), Math.max(floor, now.getTime() - elapsedMs));
+    return Number.isFinite(at) ? new Date(at) : now;
+  }
+
   private appendLearningEvent(
     state: State,
     client: ClientData,
     book: MyWordbook,
     target: WordbookWord,
     input: LearningEventInput,
+    occurredAt?: Date,
   ): LearningEvent {
     const now = this.now();
     const bookOf = (wordbookId: string) => client.wordbooks.find((candidate) => candidate.id === wordbookId);
@@ -2652,7 +2671,7 @@ export abstract class BaseStore implements StudyStore {
       word: target.word,
       wordId: target.id,
       id: randomUUID(),
-      occurredAt: now.toISOString(),
+      occurredAt: (occurredAt ?? now).toISOString(),
     };
     const event: LearningEvent = input.kind === "new"
       ? { ...common, kind: "new", ...(input.verdict ? { verdict: input.verdict } : {}) }
@@ -2662,7 +2681,7 @@ export abstract class BaseStore implements StudyStore {
           ? { ...common, kind: "dictation", correct: input.correct }
           : { ...common, kind: "mark", level: input.level };
     client.events.push(event);
-    book.updatedAt = event.occurredAt;
+    book.updatedAt = now.toISOString();
     return event;
   }
   private favoriteCount(state: State, catalogId: string): number {

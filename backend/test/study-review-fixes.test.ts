@@ -273,6 +273,23 @@ test("the migration check script counts learning days correctly on a DST spring-
   assert.equal(report.dueDayMatches, "1/1");
   // 标熟 words leave automatic review by design; the comparison covers the words that stay in it.
   for (const counts of Object.values(report.cumulativeDue)) assert.equal(counts.legacy, counts.fsrs);
+
+  // Review 2, P2-2: a corrupt stored zone falls back to Asia/Shanghai like the server instead of crashing.
+  const dirty = new Database(databaseFile);
+  dirty.prepare("UPDATE clients SET study_settings_json = json_set(study_settings_json, '$.timeZone', 'Mars/Olympus')").run();
+  dirty.close();
+  const dirtyOutput = execFileSync(process.execPath, [script, databaseFile, "--now", "2026-03-07T16:00:00.000Z"], { encoding: "utf8" });
+  assert.ok(Array.isArray((JSON.parse(dirtyOutput) as { failures: string[] }).failures));
+});
+
+// Review 2, P2-4: the extreme end of the JS date range must not turn learning days into NaN.
+test("learning days stay finite at the edges of the JS date range", async () => {
+  const { learningDayOf } = await import("../src/study/learning-day.js");
+  for (const zone of ["Asia/Shanghai", "America/New_York", "Pacific/Kiritimati"]) {
+    for (const ms of [8.64e15, -8.64e15, 8.64e15 - 1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.ok(Number.isFinite(learningDayOf(ms, zone)), `${zone} ${ms}`);
+    }
+  }
 });
 
 // P2-1

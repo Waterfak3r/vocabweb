@@ -185,7 +185,8 @@ async function signIn(page, passwordValue = password) {
   await dialog.getByLabel("密码", { exact: true }).fill(passwordValue);
   await dialog.getByRole("button", { name: "登录", exact: true }).click();
   await openAccountMenu(page);
-  await page.getByText(username, { exact: true }).waitFor();
+  // Scoped to the menu: a profile page under it may show the same name once it renders.
+  await page.getByRole("menu", { name: "账号操作" }).getByText(username, { exact: true }).waitFor();
   await page.keyboard.press("Escape");
 }
 
@@ -302,7 +303,7 @@ async function main() {
     }
     await register.getByRole("button", { name: "注册", exact: true }).click();
     await openAccountMenu(owner);
-    await owner.getByText(username, { exact: true }).waitFor();
+    await owner.getByRole("menu", { name: "账号操作" }).getByText(username, { exact: true }).waitFor();
     await owner.keyboard.press("Escape");
     const afterRegister = await api(owner, "/api/my/wordbooks");
     assert(afterRegister.some((book) => book.title === sourceTitle), "注册后匿名词本丢失");

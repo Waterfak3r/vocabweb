@@ -4,9 +4,11 @@ import {
   isDefaultReviewSchedule,
   isReviewDue,
   levelOf,
+  localLearningDay,
   parseReviewSchedule,
   reviewPriority,
   sameReviewSchedule,
+  setAccountTimeZone,
 } from './reviewSchedule'
 
 describe('adaptive review schedule', () => {
@@ -53,5 +55,33 @@ describe('adaptive review schedule', () => {
     expect(isDefaultReviewSchedule(custom)).toBe(false)
     expect(isDefaultReviewSchedule(DEFAULT_REVIEW_SCHEDULE)).toBe(true)
     expect(sameReviewSchedule(custom, { ...custom })).toBe(true)
+  })
+})
+
+describe('learning days in the account zone (review 2, P2-1)', () => {
+  it('counts days by the zone the server schedules in, whatever the browser zone is', () => {
+    // 18:00 in Shanghai; the server put the next three dues at 04:00 Shanghai on the following days.
+    const now = Date.parse('2026-10-02T10:00:00.000Z')
+    const dues = ['2026-10-02T20:00:00.000Z', '2026-10-03T20:00:00.000Z', '2026-10-04T20:00:00.000Z'].map(Date.parse)
+    try {
+      setAccountTimeZone('Asia/Shanghai')
+      expect(dues.map((due) => localLearningDay(due) - localLearningDay(now))).toEqual([1, 2, 3])
+      setAccountTimeZone('America/New_York')
+      // 06:00 / 16:00 New York: the day before 04:00 is still the previous learning day.
+      expect(localLearningDay(Date.parse('2026-10-02T07:59:00.000Z')) - localLearningDay(Date.parse('2026-10-02T08:00:00.000Z'))).toBe(-1)
+    } finally {
+      setAccountTimeZone(null)
+    }
+  })
+
+  it('ignores an invalid zone and keeps the browser zone', () => {
+    const now = Date.parse('2026-10-02T10:00:00.000Z')
+    const browserDay = localLearningDay(now)
+    try {
+      setAccountTimeZone('Mars/Olympus')
+      expect(localLearningDay(now)).toBe(browserDay)
+    } finally {
+      setAccountTimeZone(null)
+    }
   })
 })

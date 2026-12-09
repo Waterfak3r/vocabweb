@@ -642,6 +642,27 @@ describe('WorkspaceApi study round sync', () => {
     )
   })
 
+  it('sends each answer time as an age measured at send time', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-08-02T00:10:00.000Z'))
+    try {
+      const fetch = vi.fn<FetchLike>().mockResolvedValue(new Response(JSON.stringify({ applied: 2, round })))
+      const api = new WorkspaceApi('https://api.example.test/', { fetch, clientId: () => 'learner' })
+      const base = { type: 'answer' as const, taskId: 'task-1', response: 'know' as const, revision: 0 }
+      await api.syncStudyRound('round-1', [
+        { ...base, operationId: '00000000-0000-4000-8000-000000000001', answeredAt: Date.now() - 90_000 },
+        { ...base, operationId: '00000000-0000-4000-8000-000000000002', answeredAt: Date.now() + 5_000 },
+      ])
+      const body = JSON.parse(String(fetch.mock.calls[0]![1]!.body)) as { operations: Array<Record<string, unknown>> }
+      expect(body.operations[0]).toMatchObject({ elapsedMs: 90_000 })
+      expect(body.operations[0]).not.toHaveProperty('answeredAt')
+      expect(body.operations[1]).not.toHaveProperty('elapsedMs')
+      expect(body.operations[1]).not.toHaveProperty('answeredAt')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('surfaces conflicts with the applied count and the latest round', async () => {
     const fetch = vi.fn<FetchLike>().mockResolvedValue(new Response(JSON.stringify({
       error: { code: 'STUDY_ROUND_CONFLICT', message: 'changed' }, applied: 0, round,

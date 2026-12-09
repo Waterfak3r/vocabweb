@@ -50,7 +50,8 @@ function formatterOf(timeZone: string): Intl.DateTimeFormat {
   return formatter;
 }
 
-const MAX_DATE_MS = 8.64e15;
+// JS dates end at ±8.64e15 ms; keep two days of headroom so zone arithmetic near the edge stays finite.
+const MAX_DATE_MS = 8.64e15 - 2 * DAY_MS;
 
 /** Wall-clock minus UTC in ms. Real-world offsets change only on quarter-hour boundaries. */
 function zoneOffset(ms: number, timeZone: string): number {

@@ -85,6 +85,8 @@ import {
   isReviewDue,
   levelOf,
   localLearningDay,
+  setAccountTimeZone,
+  DEFAULT_ACCOUNT_TIME_ZONE,
   reviewPriority,
   type ReviewSchedule,
   type ReviewScheduleEntry,
@@ -358,6 +360,7 @@ export function WordbookPage() {
   const [books, setBooks] = useState<WorkspaceBook[]>([])
   const [favoriteCatalog, setFavoriteCatalog] = useState<CatalogWordbook[]>([])
   const [uploadCatalog, setUploadCatalog] = useState<CatalogWordbook[]>([])
+  const signedInRef = useRef(false)
   const [selectedId, setSelectedId] = useState('')
   const [remoteTrash, setRemoteTrash] = useState<WorkspaceBook[]>([])
   const [showRecycle, setShowRecycle] = useState(false)
@@ -515,6 +518,8 @@ export function WordbookPage() {
     void api.getStudySettings()
       .then(({ settings }) => {
         if (!active) return
+        // Button previews and 今日 counts use the zone the server schedules in, not the browser's.
+        setAccountTimeZone(settings?.timeZone ?? browserTimeZone() ?? DEFAULT_ACCOUNT_TIME_ZONE)
         if (!settings) {
           // The server has no settings yet: migrate this browser's existing local
           // values. Reading now (instead of at effect start) includes any quick edit.
@@ -570,8 +575,8 @@ export function WordbookPage() {
       setNotice('')
       setLoading(false)
       void api.listFavorites().then(setFavoriteCatalog).catch(() => undefined)
-      if (user) void api.listUploads().then(setUploadCatalog).catch(() => undefined)
-      else setUploadCatalog([])
+      // Guests have no uploads; on first load the auth effect below fetches them once auth is known.
+      if (signedInRef.current) void api.listUploads().then(setUploadCatalog).catch(() => undefined)
       return true
     } catch {
       setNotice('单词本加载失败，请确认后端服务可用后重试。')
@@ -579,9 +584,22 @@ export function WordbookPage() {
     } finally {
       setLoading(false)
     }
-  }, [api, user])
+  }, [api])
 
-  useEffect(() => { if (!authLoading) void refreshMyWordbooks() }, [authLoading, refreshMyWordbooks])
+  // The book list does not depend on who is signed in (the session cookie decides server-side),
+  // so it loads in parallel with the auth check instead of one round trip after it.
+  useEffect(() => { void refreshMyWordbooks() }, [refreshMyWordbooks])
+  useEffect(() => {
+    signedInRef.current = Boolean(user)
+    if (!api || authLoading) return
+    if (!user) {
+      setUploadCatalog([])
+      return
+    }
+    let active = true
+    void api.listUploads().then((uploads) => { if (active) setUploadCatalog(uploads) }).catch(() => undefined)
+    return () => { active = false }
+  }, [api, authLoading, user])
 
   const invalidateFullEntries = useCallback((wordbookId: string, clearVisible = true) => {
     fullEntriesGeneration.current.set(wordbookId, (fullEntriesGeneration.current.get(wordbookId) ?? 0) + 1)
@@ -1695,7 +1713,9 @@ function GroupSizeInput({ value, onCommit }: { value: number; onCommit: (value: 
       if (inRange(text)) onCommit(Number(text))
     }}
     onBlur={() => {
-      if (draft !== null && !inRange(draft)) onCommit(Number(draft) || value)
+      // Out-of-range numbers (0 included) clamp to 5–100; an empty or non-numeric draft keeps the old value.
+      const parsed = Number(draft)
+      if (draft !== null && !inRange(draft)) onCommit(draft.trim() === '' || !Number.isFinite(parsed) ? value : parsed)
       setDraft(null)
     }}
   />
@@ -1719,7 +1739,7 @@ function StudySettingsDialog({
   })
   const updateGroupSize = (value: number) => onChange({
     ...preferences,
-    plan: { ...preferences.plan, groupSize: Math.max(5, Math.min(100, Math.round(value || DEFAULT_GROUP_SIZE))) },
+    plan: { ...preferences.plan, groupSize: Math.max(5, Math.min(100, Math.round(Number.isFinite(value) ? value : DEFAULT_GROUP_SIZE))) },
   })
   const updateMode = (key: keyof DictationDisplayPreferences, value: boolean | 'zh' | 'en') => {
     if (section === 'plan' || section === 'pronunciation' || section === 'shortcuts') return

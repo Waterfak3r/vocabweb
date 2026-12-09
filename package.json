@@ -14,6 +14,8 @@
     "test:e2e:community-account": "node scripts/e2e-community-account.mjs",
     "test:e2e:study-sync": "node scripts/e2e-study-sync.mjs",
     "bench:study": "node scripts/bench-study-flow.mjs",
+    "bench:pages": "node scripts/bench-pages.mjs",
+    "bench:live": "node scripts/bench-live-routes.mjs",
     "test:e2e:collaboration": "node scripts/e2e-collaboration.mjs"
   },
   "devDependencies": {

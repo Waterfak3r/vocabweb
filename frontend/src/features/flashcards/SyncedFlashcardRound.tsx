@@ -324,6 +324,7 @@ export function SyncedFlashcardRound({
       response,
       operationId,
       revision: state.progress.revision,
+      answeredAt: Date.now(),
       ...(missed ? { retryTaskId } : {}),
     })
     const rated = applied.recordsEvent ? new Set([...state.rated, front.wordId]) : state.rated

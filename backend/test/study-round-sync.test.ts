@@ -264,3 +264,31 @@ test("the sync endpoint validates batches and reports applied counts", async () 
     await new Promise<void>((resolve, reject) => http.close((error) => error ? reject(error) : resolve()));
   }
 });
+
+test("queued answers keep their real time, clamped to the round start, the word's history and now", async () => {
+  let clock = Date.parse("2026-08-02T10:00:00.000Z");
+  const store = new InMemoryStudyStore({ now: () => new Date(clock) });
+  const { book, round } = await startRound(store);
+  // The learner answers offline; the batch only reaches the server two hours later.
+  clock = Date.parse("2026-08-02T12:00:00.000Z");
+  let local: { queue: StudyRoundView["queue"]; revision: number } = { queue: round.queue, revision: round.revision };
+  const thirdWordId = round.queue[2]!.wordId;
+  await store.recordEvent(CLIENT, { kind: "dictation", wordbookId: book.id, wordId: thirdWordId, correct: true });
+  const ops: StudyRoundSyncOperation[] = [];
+  const push = (op: Extract<StudyRoundSyncOperation, { type: "answer" }>) => { ops.push(op); local = predict(local, op); };
+  push({ ...answer(local, "know"), elapsedMs: 90 * 60_000 }); // 10:30
+  push({ ...answer(local, "unknown", randomUUID()), elapsedMs: 5 * 60 * 60_000 }); // before the round: 10:00
+  push({ ...answer(local, "know"), elapsedMs: 60 * 60_000 }); // word already has a 12:00 event: 12:00
+  push(answer(local, "know")); // no age: now
+  const result = await store.syncStudyRound(CLIENT, round.id, ops);
+  assert.equal(result.kind, "updated");
+  assert.equal(result.applied, 4);
+  const dashboard = await store.getDashboard(CLIENT, book.id);
+  assert(dashboard);
+  const timeOf = (wordId: string, kind: string) => dashboard.recentActivity.find((event) => event.wordId === wordId && event.kind === kind)?.occurredAt;
+  assert.equal(timeOf(round.queue[0]!.wordId, "new"), "2026-08-02T10:30:00.000Z");
+  assert.equal(timeOf(round.queue[1]!.wordId, "new"), "2026-08-02T10:00:00.000Z");
+  assert.equal(timeOf(thirdWordId, "new"), "2026-08-02T12:00:00.000Z");
+  assert.equal(timeOf(round.queue[3]!.wordId, "new"), "2026-08-02T12:00:00.000Z");
+  assert.equal((await store.getMyWordbook(CLIENT, book.id))?.updatedAt, "2026-08-02T12:00:00.000Z", "backdated answers never move the book back in time");
+});
