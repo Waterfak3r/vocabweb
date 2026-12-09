@@ -4,7 +4,7 @@ import {
   WORD_SOURCES, type CatalogExam, type CatalogQuery, type CatalogSort, type CatalogWordsQuery, type CommitImportDraftInput, type CreateCatalogContributionInput, type CreateImportDraftInput,
   type CursorQuery,
   type CreateMyWordbookInput, type ImportLineInput, type ImportResolution, type LearningEventInput, type LearningGoal,
-  type BatchWordAction, type DictationDisplayPreferences, type FlashcardDisplayPreferences, type PronunciationPreferences, type ReviewSchedule, type StartStudyRoundInput, type StudyDisplayPreferences, type StudyExerciseType, type StudyMeaning, type StudyRoundAnswerInput, type StudyShortcutPreferences, type StudyWordEntry,
+  type BatchWordAction, type DictationDisplayPreferences, type FlashcardDisplayPreferences, type PronunciationPreferences, type ReviewSchedule, type StartStudyRoundInput, type StudyDisplayPreferences, type StudyExerciseType, type StudyMeaning, type StudyRoundAnswerInput, type StudyRoundSyncOperation, type StudyShortcutPreferences, type StudyWordEntry,
   type ResolveCatalogContributionInput, type RevertRevisionInput, type UpdateCatalogWordbookInput, type UpdateMyWordbookInput, type UpdateStudySettingsInput, type UpdateWordInput, type UploadCatalogWordbookInput, type WordbookStudyPreferences,
   type MyWordbookWordsQuery, type WordLearningStatus, type WordLevel, type WordSource, type ZhMeaningSource,
 } from "./types.js";
@@ -381,7 +381,36 @@ export function parseStudyRoundAnswer(value: unknown): StudyRoundAnswerInput | n
   const revision = typeof value.revision === "number" && Number.isInteger(value.revision) && value.revision >= 0
     ? value.revision
     : null;
-  return taskId && operationId && response && revision !== null ? { taskId, operationId, response, revision } : null;
+  // Clients that replay the round locally name the retry card themselves so both sides agree on the queue.
+  const retryTaskId = value.retryTaskId === undefined ? undefined : parseWordId(value.retryTaskId);
+  if (retryTaskId === null) return null;
+  return taskId && operationId && response && revision !== null
+    ? { taskId, operationId, response, revision, ...(retryTaskId ? { retryTaskId } : {}) }
+    : null;
+}
+/** Up to this many queued answers/undos may arrive in one sync request. */
+export const MAX_STUDY_ROUND_SYNC_OPERATIONS = 200;
+export function parseStudyRoundSync(value: unknown): StudyRoundSyncOperation[] | null {
+  if (!isJsonObject(value) || !Array.isArray(value.operations)) return null;
+  if (value.operations.length < 1 || value.operations.length > MAX_STUDY_ROUND_SYNC_OPERATIONS) return null;
+  const operations: StudyRoundSyncOperation[] = [];
+  const seen = new Set<string>();
+  for (const item of value.operations) {
+    if (!isJsonObject(item)) return null;
+    let operation: StudyRoundSyncOperation | null = null;
+    if (item.type === "answer") {
+      const answer = parseStudyRoundAnswer(item);
+      operation = answer ? { type: "answer", ...answer } : null;
+    } else if (item.type === "undo") {
+      const operationId = parseWordId(item.operationId);
+      const revision = parseStudyRoundRevision(item);
+      operation = operationId && revision !== null ? { type: "undo", operationId, revision } : null;
+    }
+    if (!operation || seen.has(operation.operationId)) return null;
+    seen.add(operation.operationId);
+    operations.push(operation);
+  }
+  return operations;
 }
 export function parseStudyRoundRevision(value: unknown): number | null {
   if (!isJsonObject(value)) return null;

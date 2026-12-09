@@ -31,6 +31,7 @@ During development Vite proxies `/api` to Express. Production builds the SPA int
 - Account avatars are center-cropped and re-encoded in the browser before the typed account adapter uploads them; the shared auth context replaces its lightweight user DTO so the profile and header update together.
 - Zustand `wordbookStore.ts` persists the legacy/local wordbook to `localStorage`.
 - Synced personal wordbooks, study progress, marketplace data, collaboration, and account operations flow through `WorkspaceApi` and the backend.
+- Study rounds are local-first: `features/flashcards/roundEngine.ts` replays the server's round transition so a rating advances immediately, and `data/studyRoundOutbox.ts` queues answers in localStorage (memory when storage is blocked), sends them in batches to `/sync` (10 answers, 2.5 s idle, 8 s max; keepalive on `pagehide`/hidden), retries network failures with backoff, and rolls back on 409/404. `backend/test/study-round-contract.test.ts` keeps the engine and the store in lockstep.
 - Browser storage also holds anonymous client identity, preferences, and bounded caches. The session cookie—not stored client identity—is the authentication credential.
 
 ## Backend

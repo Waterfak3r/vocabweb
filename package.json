@@ -12,6 +12,8 @@
     "test": "npm test --prefix backend && npm test --prefix frontend",
     "start": "node scripts/start-prod.mjs",
     "test:e2e:community-account": "node scripts/e2e-community-account.mjs",
+    "test:e2e:study-sync": "node scripts/e2e-study-sync.mjs",
+    "bench:study": "node scripts/bench-study-flow.mjs",
     "test:e2e:collaboration": "node scripts/e2e-collaboration.mjs"
   },
   "devDependencies": {

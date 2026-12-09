@@ -544,14 +544,21 @@ async function main() {
     const unknownButton = studyDialog.locator("button.study-verdict.unknown");
     assert.match(await unknownButton.innerText(), /^不认识/);
     await unknownButton.click();
-    await studyDialog.getByText("已记为不认识", { exact: true }).waitFor();
-    await studyDialog.getByRole("button", { name: /继续（Enter）/ }).click();
-    // The miss is saved, the word comes back for a retry in this round, and the answer can be undone.
+    // No confirmation step: the meaning shows at once with 记错了 / 下一词, and nothing waits on the network.
+    await studyDialog.getByRole("button", { name: /^下一词/ }).waitFor();
+    await studyDialog.getByRole("button", { name: /^记错了/ }).waitFor();
+    assert.equal(await studyDialog.getByText("已记为不认识", { exact: true }).count(), 1);
+    assert.equal(await studyDialog.getByRole("button", { name: /继续（Enter）/ }).count(), 0);
+    await studyDialog.getByRole("button", { name: /^下一词/ }).click();
+    // The miss is kept, the word comes back for a retry in this round, and the answer can be undone.
     await studyDialog.locator("button.study-verdict.unknown").waitFor();
     await studyDialog.locator("button.study-undo:not([disabled])").waitFor();
     await studyDialog.getByText(/已完成 0 \/ 1 词/).waitFor();
     await owner.waitForTimeout(200);
+    // Answers sync in the background; closing the window hands them to a keepalive request.
+    const answerSynced = owner.waitForResponse((response) => /\/api\/study\/rounds\/[^/]+\/sync$/.test(new URL(response.url()).pathname) && response.status() === 200);
     await owner.keyboard.press("Escape");
+    await answerSynced;
     await studyDialog.waitFor({ state: "hidden" });
     await owner.waitForTimeout(50);
     assert.equal(await studyTrigger.evaluate((trigger) => trigger === document.activeElement), true);

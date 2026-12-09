@@ -72,6 +72,7 @@ import {
 import { wordbookCsvFilename, wordbookToCsv } from '../data/wordbookExport'
 import { IMPORT_DRAFT_QUERY_PARAM } from '../data/importDraftStatus'
 import { getStudyClientId } from '../data/studyApi'
+import { flushStoredStudyOutbox, readOutbox } from '../data/studyRoundOutbox'
 import {
   invalidateWordbookStudyCache,
   readCachedWordbookDashboard,
@@ -363,6 +364,10 @@ export function WordbookPage() {
   const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(true)
   const api = getWorkspaceApi()
+  // Study answers an earlier tab could not deliver (closed offline, crashed) go out on the next visit.
+  useEffect(() => {
+    if (api && Object.keys(readOutbox()).length) void flushStoredStudyOutbox(api)
+  }, [api])
   const [cacheClientId] = useState(() => getStudyClientId())
   const [dashboard, setDashboard] = useState<StudyDashboard | null>(null)
   const [remoteEntries, setRemoteEntries] = useState<WorkspaceBook['entries'] | null>(null)

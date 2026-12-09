@@ -1207,9 +1207,20 @@ function syncRoundValues(
   after: string[],
 ): void {
   if (same(before, after)) return;
-  db.prepare(`DELETE FROM ${table} WHERE client_id = ? AND round_id = ?`).run(clientId, roundId);
   const insert = db.prepare(`INSERT INTO ${table}(client_id, round_id, ${column}, position) VALUES (?, ?, ?, ?)`);
+  // Answers only append (operation ids, flags): write the new tail instead of the whole list.
+  if (isAppendOnly(before, after)) {
+    for (let position = before.length; position < after.length; position += 1) insert.run(clientId, roundId, after[position], position);
+    return;
+  }
+  db.prepare(`DELETE FROM ${table} WHERE client_id = ? AND round_id = ?`).run(clientId, roundId);
   after.forEach((value, position) => insert.run(clientId, roundId, value, position));
+}
+
+function isAppendOnly(before: string[], after: string[]): boolean {
+  if (after.length <= before.length) return false;
+  for (let index = 0; index < before.length; index += 1) if (before[index] !== after[index]) return false;
+  return true;
 }
 
 function syncRoundTasks(db: Database.Database, clientId: string, roundId: string, before: StudyRoundTask[], after: StudyRoundTask[]): void {
@@ -1244,7 +1255,11 @@ function syncRoundFlag(
   after: string[],
 ): void {
   if (same(before, after)) return;
-  db.prepare("DELETE FROM study_round_flags WHERE client_id = ? AND round_id = ? AND kind = ?").run(clientId, roundId, kind);
   const insert = db.prepare("INSERT INTO study_round_flags(client_id, round_id, kind, value, position) VALUES (?, ?, ?, ?, ?)");
+  if (isAppendOnly(before, after)) {
+    for (let position = before.length; position < after.length; position += 1) insert.run(clientId, roundId, kind, after[position], position);
+    return;
+  }
+  db.prepare("DELETE FROM study_round_flags WHERE client_id = ? AND round_id = ? AND kind = ?").run(clientId, roundId, kind);
   after.forEach((value, position) => insert.run(clientId, roundId, kind, value, position));
 }

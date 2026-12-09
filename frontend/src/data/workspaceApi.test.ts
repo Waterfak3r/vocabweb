@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_STUDY_PREFERENCES } from './studyPreferences'
-import { WorkspaceApi } from './workspaceApi'
+import { WorkspaceApi, WorkspaceApiError } from './workspaceApi'
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
@@ -613,6 +613,64 @@ describe('WorkspaceApi meaning-choice language', () => {
         body: JSON.stringify({ taskId: 'task-1', response: 'mastered', operationId: 'operation-1', revision: 0 }),
       }),
     )
+  })
+})
+
+describe('WorkspaceApi study round sync', () => {
+  const round = {
+    id: 'round-1', wordbookId: 'my-book', mode: 'new', scope: 'standard', meaningPreference: 'zh',
+    exerciseTypes: ['self-rating'], wordIds: ['word-1'], queue: [], passedTaskKeys: ['word-1:self-rating'],
+    completedWordIds: ['word-1'], masteredWordIds: [], vagueWordIds: [], unknownWordIds: [],
+    processedOperationIds: ['00000000-0000-4000-8000-000000000001'], revision: 1,
+    createdAt: '2026-08-02T00:00:00.000Z', updatedAt: '2026-08-02T00:01:00.000Z',
+    expiresAt: '2026-08-03T00:01:00.000Z', completedAt: '2026-08-02T00:01:00.000Z', currentWord: null,
+  }
+
+  it('posts a batch, honours keepalive, and parses the applied count', async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(new Response(JSON.stringify({ applied: 1, round })))
+    const api = new WorkspaceApi('https://api.example.test/', { fetch, clientId: () => 'learner' })
+    const operations = [{
+      type: 'answer' as const, taskId: 'task-1', response: 'know' as const,
+      operationId: '00000000-0000-4000-8000-000000000001', revision: 0,
+    }]
+    await expect(api.syncStudyRound('round-1', operations, { keepalive: true })).resolves.toEqual({
+      applied: 1, round: expect.objectContaining({ revision: 1, completedWordIds: ['word-1'] }),
+    })
+    expect(fetch).toHaveBeenCalledWith(
+      new URL('https://api.example.test/api/study/rounds/round-1/sync'),
+      expect.objectContaining({ method: 'POST', keepalive: true, body: JSON.stringify({ operations }) }),
+    )
+  })
+
+  it('surfaces conflicts with the applied count and the latest round', async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(new Response(JSON.stringify({
+      error: { code: 'STUDY_ROUND_CONFLICT', message: 'changed' }, applied: 0, round,
+    }), { status: 409 }))
+    const api = new WorkspaceApi('https://api.example.test/', { fetch, clientId: () => 'learner' })
+    const error = await api.syncStudyRound('round-1', []).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(WorkspaceApiError)
+    expect((error as WorkspaceApiError).status).toBe(409)
+    expect((error as WorkspaceApiError).details).toEqual(expect.objectContaining({ applied: 0 }))
+  })
+
+  it('parses the words and previews a started round carries for local advance', async () => {
+    const currentWord = {
+      id: 'word-1', word: 'resilient', phonetic: '', addedAt: '2026-01-01T09:00:00.000Z', source: 'user',
+      meanings: [], status: 'new', level: 0, recognitionStreak: 0, reviewIntervalDays: 0,
+    }
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(new Response(JSON.stringify({
+      resumed: false,
+      round: {
+        ...round, queue: [{ id: 'task-1', wordId: 'word-1', exercise: 'self-rating' }], completedAt: undefined,
+        completedWordIds: [], passedTaskKeys: [], currentWord,
+        words: [currentWord, { broken: true }],
+        previews: { 'word-1': { alreadyRatedToday: false, know: '2026-08-05T20:00:00.000Z' }, bogus: 3 },
+      },
+    })))
+    const api = new WorkspaceApi('https://api.example.test/', { fetch, clientId: () => 'learner' })
+    const started = await api.startStudyRound('my-book', 'new')
+    expect(started.round.words?.map((word) => word.id)).toEqual(['word-1'])
+    expect(Object.keys(started.round.previews ?? {})).toEqual(['word-1'])
   })
 })
 

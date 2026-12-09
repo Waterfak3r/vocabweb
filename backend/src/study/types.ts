@@ -472,6 +472,9 @@ export interface StudyRoundView extends Omit<StudyRound, "undo"> {
   canUndo: boolean;
   /** Words missed or answered fuzzily in this round, for the end-of-group review. */
   mistakes: StudyRoundMistake[];
+  /** Start/get only: every queued word and its rating preview, so a client can advance offline. */
+  words?: LearningQueueItem[];
+  previews?: Record<string, StudyReviewPreview>;
 }
 export interface StartStudyRoundInput {
   wordbookId: string;
@@ -483,7 +486,16 @@ export interface StudyRoundAnswerInput {
   response: LearningVerdict | "correct" | "incorrect" | "mastered";
   operationId: string;
   revision: number;
+  /** Id for the re-test card a miss inserts; lets a client predict the queue without waiting. */
+  retryTaskId?: string;
 }
+/** One queued client action, applied in order by the batch sync endpoint. */
+export type StudyRoundSyncOperation =
+  | ({ type: "answer" } & StudyRoundAnswerInput)
+  | { type: "undo"; operationId: string; revision: number };
+export type StudyRoundSyncResult =
+  | { kind: "not-found"; applied: number }
+  | { kind: "updated" | "conflict"; applied: number; round: StudyRoundView };
 export interface StudyChoiceOption {
   /** The source word is revealed only after the learner chooses an option. */
   wordId: string;
@@ -735,11 +747,13 @@ export interface StudyStore {
     id: string,
     taskId: string,
     meaningPreference?: MeaningPreference,
+    wordId?: string,
   ): Promise<StudyRoundTaskOptions | null>;
   rotateStudyRound(clientId: string, id: string, revision: number): Promise<StudyRoundMutationResult>;
   answerStudyRound(clientId: string, id: string, input: StudyRoundAnswerInput): Promise<StudyRoundMutationResult>;
   /** Undo the latest answer when `revision` is still current. */
   undoStudyRound(clientId: string, id: string, revision: number): Promise<StudyRoundMutationResult>;
+  syncStudyRound(clientId: string, id: string, operations: StudyRoundSyncOperation[]): Promise<StudyRoundSyncResult>;
   recordEvent(clientId: string, input: LearningEventInput): Promise<LearningEvent | null>;
   getDashboard(clientId: string, id: string): Promise<StudyDashboard | null>;
   getAccountStudyProfile(clientId: string): Promise<AccountStudyProfile>;

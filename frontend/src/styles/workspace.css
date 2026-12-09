@@ -547,6 +547,35 @@
 .study-answer-feedback span { color: var(--muted); font-size: .78rem; line-height: 1.5; }
 .study-answer-feedback.vague strong { color: var(--gold-strong); }
 .study-answer-feedback.unknown strong { color: var(--danger); }
+/* After 不认识/模糊 the meaning is shown at once; the row keeps the verdict row's height so nothing jumps. */
+.study-actions.study-reveal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: clamp(.6rem, 3vw, 2rem);
+  align-items: stretch;
+  min-height: 4.7rem;
+  padding-bottom: 2.8rem;
+}
+.study-reveal > button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: .3rem;
+  min-height: 4.7rem;
+  padding: .55rem 1rem;
+  border: 1px solid var(--rule);
+  border-radius: .65rem;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 1.2rem;
+}
+.study-reveal > button small { color: var(--muted); font-family: var(--font-sans); font-size: .74rem; }
+.study-reveal > button b { color: var(--muted); font-family: var(--font-mono); font-size: .68rem; font-weight: 500; }
+.study-reveal.unknown .study-reveal-undo small { color: var(--danger); }
+.study-reveal.vague .study-reveal-undo small { color: var(--gold-strong); }
+.study-reveal-next { border-color: var(--accent) !important; background: var(--hover-bg); color: var(--accent-strong) !important; }
+.study-reveal > button:hover { border-color: var(--accent); }
+.study-sync-offline { color: var(--muted); font-size: var(--text-xs); }
 
 .meaning-choice-stage {
   display: grid;
@@ -650,6 +679,8 @@
   .study-verdicts.three-way { gap: .2rem; }
   .study-verdicts.three-way .study-verdict { padding-inline: .25rem; font-size: 1.15rem; }
   .study-answer-feedback { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+  .study-reveal { gap: .5rem; }
+  .study-reveal > button { padding-inline: .35rem; font-size: 1.1rem; }
   .meaning-choice-stage > header { padding: .85rem .4rem; gap: .3rem; }
   .meaning-choice-tools { position: static; margin-top: .3rem; justify-content: center; flex-wrap: wrap; }
   .meaning-choice-tools > button { min-height: 2.5rem; padding: .45rem .85rem; }
