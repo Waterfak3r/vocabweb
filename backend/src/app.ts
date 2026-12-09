@@ -26,7 +26,7 @@ import {
   parseAddWord, parseBatchWords, parseCatalogQuery, parseCatalogWordsQuery, parseClientId, parseCommitImportDraft, parseCreateCatalogContribution, parseCreateImportDraft,
   parseCursorQuery,
   parseCreateMyWordbook, parseLearningEvent, parseResourceId, parseShareCode, parseStartStudyRound, parseStatus,
-  parseResolveCatalogContribution, parseRevertRevision, parseStudyRoundAnswer, parseStudyRoundRevision, parseUpdateCatalog, parseUpdateMyWordbook, parseUpdateStudySettings,
+  parseResolveCatalogContribution, parseRevertRevision, parseStudyRoundAnswer, parseStudyRoundRevision, parseStudyRoundSync, parseUpdateCatalog, parseUpdateMyWordbook, parseUpdateStudySettings,
   isCatalogTitle, parseMyWordbookWordsQuery, parseUpdateWord, parseUploadCatalog, parseWordId,
 } from "./study/validation.js";
 import type {
@@ -1921,10 +1921,12 @@ export function createApp(options: CreateAppOptions = {}) {
     const id = parseWordId(request.params.id);
     const taskId = parseWordId(request.params.taskId);
     const rawMeaningPreference = request.query.meaningPreference;
+    const wordId = request.query.wordId === undefined ? undefined : parseWordId(request.query.wordId);
     if (!clientId) return;
     if (
       !id
       || !taskId
+      || wordId === null
       || (rawMeaningPreference !== undefined && rawMeaningPreference !== "zh" && rawMeaningPreference !== "en")
     ) {
       response.status(400).json(apiError("INVALID_STUDY_TASK", "Study task id or meaning preference is invalid"));
@@ -1936,6 +1938,7 @@ export function createApp(options: CreateAppOptions = {}) {
         id,
         taskId,
         rawMeaningPreference,
+        wordId,
       );
       if (!options) response.status(404).json(apiError("STUDY_TASK_NOT_FOUND", "The active meaning-choice task was not found"));
       else response.status(200).json(options);
@@ -1965,6 +1968,19 @@ export function createApp(options: CreateAppOptions = {}) {
       if (result.kind === "not-found") response.status(404).json(apiError("STUDY_ROUND_NOT_FOUND", "Study round was not found or has expired"));
       else if (result.kind === "conflict") response.status(409).json({ ...apiError("STUDY_ROUND_CONFLICT", "The study round changed on another device"), round: result.round });
       else response.status(200).json(result.round);
+    } catch (error) { next(error); }
+  });
+  app.post("/api/study/rounds/:id/sync", async (request, response, next) => {
+    const clientId = readClientId(request, response);
+    const id = parseWordId(request.params.id);
+    const operations = parseStudyRoundSync(request.body);
+    if (!clientId) return;
+    if (!id || !operations) { response.status(400).json(apiError("INVALID_STUDY_SYNC", "Study sync request is invalid")); return; }
+    try {
+      const result = await studyStore.syncStudyRound(clientId, id, operations);
+      if (result.kind === "not-found") response.status(404).json({ ...apiError("STUDY_ROUND_NOT_FOUND", "Study round was not found or has expired"), applied: result.applied });
+      else if (result.kind === "conflict") response.status(409).json({ ...apiError("STUDY_ROUND_CONFLICT", "The study round changed on another device"), applied: result.applied, round: result.round });
+      else response.status(200).json({ applied: result.applied, round: result.round });
     } catch (error) { next(error); }
   });
   app.post("/api/study/rounds/:id/undo", async (request, response, next) => {

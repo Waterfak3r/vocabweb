@@ -69,3 +69,4 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high --prefix frontend
       - run: npm run build
       - run: npm run test:e2e:community-account
+      - run: npm run test:e2e:study-sync

@@ -34,7 +34,7 @@ import type {
   CursorPage, CursorQuery,
   ImportDraft, ImportDraftEntry, ImportDraftTaskSummary, LearningEvent, LearningEventInput, LearningQueueItem, LevelCounts, MyWordbook, MyWordbookCard, MyWordbookWordsPage, MyWordbookWordsQuery,
   MeaningPreference, ResolveCatalogContributionInput, ResolvedImportDraftEntry, RevertPreview, RevertRevisionInput, ReviewSchedule, RevisionMutationResult,
-  StartStudyRoundInput, StudyChoiceOption, StudyDashboard, StudyRound, StudyRoundAnswerInput, StudyRoundMutationResult, StudyRoundView,
+  StartStudyRoundInput, StudyChoiceOption, StudyDashboard, StudyRound, StudyRoundAnswerInput, StudyRoundMutationResult, StudyReviewPreview, StudyRoundSyncOperation, StudyRoundSyncResult, StudyRoundView,
   StudyRoundTask, StudyRoundTaskOptions, StudyRoundUndoEntry, StudyStore, StudyWordEntry, SyncedStudySettings, UpdateCatalogWordbookInput, UpdateMyWordbookInput,
   UpdateStudySettingsInput, UpdateWordInput, UpdateWordResult, UploadCatalogWordbookInput, WordbookStudyPreferences, WordbookWord,
   WordLearningStatus, WordLevel,
@@ -1602,7 +1602,7 @@ export abstract class BaseStore implements StudyStore {
     }
     return this.wordbookCard(state, client, book);
   }); }
-  private studyRoundView(state: State, client: ClientData, round: StudyRound): StudyRoundView {
+  private studyRoundView(state: State, client: ClientData, round: StudyRound, detail = false): StudyRoundView {
     const { undo, ...persisted } = round;
     const book = client.wordbooks.find((item) => item.id === round.wordbookId && !item.deletedAt);
     const wordsById = new Map((book?.words ?? []).map((word) => [word.id, word]));
@@ -1621,18 +1621,37 @@ export abstract class BaseStore implements StudyStore {
     };
     const currentWordId = round.queue[0]?.wordId;
     const currentWord = currentWordId ? wordsById.get(currentWordId) : undefined;
-    if (!book || !currentWord) return { ...view, currentWord: null };
+    if (!book || (!currentWord && !detail)) return { ...view, currentWord: null };
     const context = this.fsrsContextFor(state, client, book);
-    const wordState = replayFsrs(
-      client.events
-        .filter((event) => event.wordbookId === book.id && event.wordId === currentWord.id)
-        .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt)),
+    const queuedIds = detail ? new Set(round.queue.map((task) => task.wordId)) : new Set(currentWord ? [currentWord.id] : []);
+    // Bucket once: a detailed view replays every queued word.
+    const eventsByWord = new Map<string, LearningEvent[]>();
+    for (const event of client.events) {
+      if (event.wordbookId !== book.id || !queuedIds.has(event.wordId)) continue;
+      const bucket = eventsByWord.get(event.wordId);
+      if (bucket) bucket.push(event); else eventsByWord.set(event.wordId, [event]);
+    }
+    const now = this.now();
+    const replay = (wordId: string) => replayFsrs(
+      (eventsByWord.get(wordId) ?? []).sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt)),
       context,
     );
+    let currentState: ReturnType<typeof replayFsrs> | undefined;
+    const words: LearningQueueItem[] = [];
+    const previews: Record<string, StudyReviewPreview> = {};
+    for (const wordId of queuedIds) {
+      const word = wordsById.get(wordId);
+      if (!word) continue;
+      const wordState = replay(wordId);
+      if (wordId === currentWordId) currentState = wordState;
+      words.push(queueItem(word, wordState));
+      previews[wordId] = previewReview(wordState, { wordbookId: book.id, wordId }, now, context.timeZone);
+    }
     return {
       ...view,
-      currentWord: queueItem(currentWord, wordState),
-      preview: previewReview(wordState, { wordbookId: book.id, wordId: currentWord.id }, this.now(), context.timeZone),
+      currentWord: currentWord && currentState ? queueItem(currentWord, currentState) : null,
+      ...(currentWord && currentState ? { preview: previews[currentWord.id] } : {}),
+      ...(detail ? { words, previews } : {}),
     };
   }
 
@@ -1658,7 +1677,7 @@ export abstract class BaseStore implements StudyStore {
       if (existing) {
         existing.updatedAt = now.toISOString();
         existing.expiresAt = expiresAt;
-        return { round: this.studyRoundView(state, client, existing), resumed: true };
+        return { round: this.studyRoundView(state, client, existing, true), resumed: true };
       }
 
       const preferences = preferencesOf(book);
@@ -1753,7 +1772,7 @@ export abstract class BaseStore implements StudyStore {
         ...(queue.length === 0 ? { completedAt: at } : {}),
       };
       client.studyRounds.push(round);
-      return { round: this.studyRoundView(state, client, round), resumed: false };
+      return { round: this.studyRoundView(state, client, round, true), resumed: false };
     });
   }
   async getStudyRound(clientId: string, id: string): Promise<StudyRoundView | null> {
@@ -1761,7 +1780,7 @@ export abstract class BaseStore implements StudyStore {
       const client = this.clientView(state, clientId);
       const round = client.studyRounds.find((item) => item.id === id && Date.parse(item.expiresAt) > this.now().getTime());
       if (!round || !client.wordbooks.some((book) => book.id === round.wordbookId && !book.deletedAt)) return null;
-      return this.studyRoundView(state, client, round);
+      return this.studyRoundView(state, client, round, true);
     });
   }
   async getStudyRoundTaskOptions(
@@ -1769,11 +1788,17 @@ export abstract class BaseStore implements StudyStore {
     id: string,
     taskId: string,
     meaningPreference?: MeaningPreference,
+    wordId?: string,
   ): Promise<StudyRoundTaskOptions | null> {
     return await this.read((state) => {
       const client = this.clientView(state, clientId);
       const round = client.studyRounds.find((item) => item.id === id && Date.parse(item.expiresAt) > this.now().getTime());
-      const task = round?.queue[0];
+      // Any queued card can be prefetched. A retry card the client named but has not synced yet is
+      // identified by its word; the options only depend on the word and the task id (for ordering).
+      const task = round?.queue.find((item) => item.id === taskId)
+        ?? (round && wordId && round.wordIds.includes(wordId) && round.exerciseTypes.includes("meaning-choice")
+          ? { id: taskId, wordId, exercise: "meaning-choice" as const }
+          : undefined);
       const book = round ? client.wordbooks.find((item) => item.id === round.wordbookId && !item.deletedAt) : undefined;
       const target = book?.words.find((word) => word.id === task?.wordId);
       if (!round || !task || task.id !== taskId || task.exercise !== "meaning-choice" || !book || !target) return null;
@@ -1953,116 +1978,158 @@ export abstract class BaseStore implements StudyStore {
     return await this.mutateClient(clientId, (state) => {
       const client = this.client(state, clientId);
       const round = client.studyRounds.find((item) => item.id === id);
-      if (!round || round.completedAt || Date.parse(round.expiresAt) <= this.now().getTime()) return { kind: "not-found" };
-      if (round.processedOperationIds.includes(input.operationId)) return { kind: "updated", round: this.studyRoundView(state, client, round) };
-      if (round.revision !== input.revision || round.queue[0]?.id !== input.taskId) return { kind: "conflict", round: this.studyRoundView(state, client, round) };
-      const task = round.queue[0]!;
-      const responseMatches = input.response === "mastered" || (task.exercise === "self-rating"
-        ? input.response === "know" || input.response === "vague" || input.response === "unknown"
-        : input.response === "correct" || input.response === "incorrect");
-      if (!responseMatches) return { kind: "conflict", round: this.studyRoundView(state, client, round) };
-      const book = client.wordbooks.find((item) => item.id === round.wordbookId && !item.deletedAt);
-      const target = book?.words.find((word) => word.id === task.wordId);
-      if (!book || !target) return { kind: "not-found" };
-
-      const previous: StudyRoundUndoEntry["previous"] = {
-        queue: round.queue.map((item) => ({ ...item })),
-        passedTaskKeys: [...round.passedTaskKeys],
-        completedWordIds: [...round.completedWordIds],
-        masteredWordIds: [...round.masteredWordIds],
-        vagueWordIds: [...round.vagueWordIds],
-        unknownWordIds: [...round.unknownWordIds],
-        ...(round.completedAt ? { completedAt: round.completedAt } : {}),
-      };
-      const eventIds: string[] = [];
-      const append = (event: LearningEventInput) => { eventIds.push(this.appendLearningEvent(state, client, book, target, event).id); };
-
-      const passed = input.response === "know" || input.response === "correct";
-      if (input.response === "mastered") {
-        // Marked as known: leaves automatic review until restored from word management.
-        append({ kind: "mark", wordbookId: book.id, wordId: target.id, level: 4 });
-        round.queue = round.queue.filter((queuedTask) => queuedTask.wordId !== target.id);
-        for (const exercise of round.exerciseTypes) {
-          const key = roundTaskKey({ wordId: target.id, exercise });
-          if (!round.passedTaskKeys.includes(key)) round.passedTaskKeys.push(key);
-        }
-        if (!round.completedWordIds.includes(target.id)) round.completedWordIds.push(target.id);
-        if (!round.masteredWordIds.includes(target.id)) round.masteredWordIds.push(target.id);
-      } else {
-        round.queue.shift();
-      }
-      if (input.response !== "mastered" && passed) {
-        const key = roundTaskKey(task);
-        if (!round.passedTaskKeys.includes(key)) round.passedTaskKeys.push(key);
-      } else if (input.response !== "mastered") {
-        const verdict = input.response === "vague" ? "vague" : "unknown";
-        append(round.mode === "new"
-          ? { kind: "new", wordbookId: book.id, wordId: target.id, verdict }
-          : { kind: "flashcard", wordbookId: book.id, wordId: target.id, verdict });
-        const collection = verdict === "vague" ? round.vagueWordIds : round.unknownWordIds;
-        if (!collection.includes(target.id)) collection.push(target.id);
-        // Re-test soon (after 3-5 other cards) instead of at the far end of the queue.
-        const retry = { ...task, id: randomUUID() };
-        round.queue.splice(Math.min(round.queue.length, retryOffset(retry.id)), 0, retry);
-      }
-
-      const completed = input.response !== "mastered" && round.exerciseTypes.every((exercise) =>
-        round.passedTaskKeys.includes(roundTaskKey({ wordId: target.id, exercise })),
-      );
-      if (completed && !round.completedWordIds.includes(target.id)) {
-        append(round.mode === "new"
-          ? { kind: "new", wordbookId: book.id, wordId: target.id, verdict: "know" }
-          : { kind: "flashcard", wordbookId: book.id, wordId: target.id, verdict: "know" });
-        round.completedWordIds.push(target.id);
-      }
-
-      round.processedOperationIds.push(input.operationId);
-      if (round.processedOperationIds.length > MAX_PROCESSED_ROUND_OPERATIONS) {
-        round.processedOperationIds.splice(0, round.processedOperationIds.length - MAX_PROCESSED_ROUND_OPERATIONS);
-      }
-      const now = this.now();
-      round.revision += 1;
-      round.updatedAt = now.toISOString();
-      round.expiresAt = new Date(now.getTime() + STUDY_ROUND_TTL_MS).toISOString();
-      if (round.queue.length === 0) round.completedAt = round.updatedAt;
-      round.undo = [...(round.undo ?? []), { revisionAfter: round.revision, eventIds, previous }].slice(-MAX_ROUND_UNDO);
-      return { kind: "updated", round: this.studyRoundView(state, client, round) };
+      const outcome = round ? this.applyRoundAnswer(state, client, round, input) : "not-found";
+      if (outcome === "not-found" || !round) return { kind: "not-found" };
+      return { kind: outcome, round: this.studyRoundView(state, client, round) };
     });
   }
   async undoStudyRound(clientId: string, id: string, revision: number): Promise<StudyRoundMutationResult> {
     return await this.mutateClient(clientId, (state) => {
       const client = this.client(state, clientId);
       const round = client.studyRounds.find((item) => item.id === id);
-      if (!round || Date.parse(round.expiresAt) <= this.now().getTime()) return { kind: "not-found" };
-      const entry = round.undo?.at(-1);
-      if (round.revision !== revision || !entry || entry.revisionAfter !== round.revision) {
-        return { kind: "conflict", round: this.studyRoundView(state, client, round) };
-      }
-      // Reopening a finished round must not leave two active rounds of the same kind.
-      if (round.completedAt && client.studyRounds.some((other) => other.id !== round.id && !other.completedAt
-        && Date.parse(other.expiresAt) > this.now().getTime()
-        && other.wordbookId === round.wordbookId && other.mode === round.mode && other.scope === round.scope)) {
-        return { kind: "conflict", round: this.studyRoundView(state, client, round) };
-      }
-      const retracted = new Set(entry.eventIds);
-      if (retracted.size) client.events = client.events.filter((event) => !retracted.has(event.id));
-      round.queue = entry.previous.queue.map((task) => ({ ...task }));
-      round.passedTaskKeys = [...entry.previous.passedTaskKeys];
-      round.completedWordIds = [...entry.previous.completedWordIds];
-      round.masteredWordIds = [...entry.previous.masteredWordIds];
-      round.vagueWordIds = [...entry.previous.vagueWordIds];
-      round.unknownWordIds = [...entry.previous.unknownWordIds];
-      if (entry.previous.completedAt) round.completedAt = entry.previous.completedAt; else delete round.completedAt;
-      const now = this.now();
-      round.revision += 1;
-      round.updatedAt = now.toISOString();
-      round.expiresAt = new Date(now.getTime() + STUDY_ROUND_TTL_MS).toISOString();
-      const rest = (round.undo ?? []).slice(0, -1);
-      // The restored round equals the state right after the previous answer, so that entry stays undoable.
-      if (rest.length) rest[rest.length - 1] = { ...rest[rest.length - 1]!, revisionAfter: round.revision };
-      round.undo = rest;
-      return { kind: "updated", round: this.studyRoundView(state, client, round) };
+      const outcome = round ? this.applyRoundUndo(client, round, revision) : "not-found";
+      if (outcome === "not-found" || !round) return { kind: "not-found" };
+      return { kind: outcome, round: this.studyRoundView(state, client, round) };
     });
+  }
+  /**
+   * Apply queued answers/undos in order inside one write transaction. Each operation id is applied
+   * at most once, so a client may resend a batch whose response it never received. Operations before
+   * a conflict stay committed; `applied` tells the client how many of its operations are now durable.
+   */
+  async syncStudyRound(clientId: string, id: string, operations: StudyRoundSyncOperation[]): Promise<StudyRoundSyncResult> {
+    return await this.mutateClient(clientId, (state) => {
+      const client = this.client(state, clientId);
+      const round = client.studyRounds.find((item) => item.id === id);
+      if (!round) return { kind: "not-found", applied: 0 };
+      let applied = 0;
+      for (const operation of operations) {
+        const outcome = operation.type === "answer"
+          ? this.applyRoundAnswer(state, client, round, operation)
+          : this.applyRoundUndo(client, round, operation.revision, operation.operationId);
+        if (outcome === "not-found") {
+          return applied ? { kind: "conflict", applied, round: this.studyRoundView(state, client, round) } : { kind: "not-found", applied };
+        }
+        if (outcome === "conflict") return { kind: "conflict", applied, round: this.studyRoundView(state, client, round) };
+        applied += 1;
+      }
+      return { kind: "updated", applied, round: this.studyRoundView(state, client, round) };
+    });
+  }
+  private rememberRoundOperation(round: StudyRound, operationId: string): void {
+    round.processedOperationIds.push(operationId);
+    if (round.processedOperationIds.length > MAX_PROCESSED_ROUND_OPERATIONS) {
+      round.processedOperationIds.splice(0, round.processedOperationIds.length - MAX_PROCESSED_ROUND_OPERATIONS);
+    }
+  }
+  private applyRoundAnswer(state: State, client: ClientData, round: StudyRound, input: StudyRoundAnswerInput): "updated" | "not-found" | "conflict" {
+    // A replayed operation is a no-op even after the round finished or the answer was undone.
+    if (round.processedOperationIds.includes(input.operationId)) return "updated";
+    if (round.completedAt || Date.parse(round.expiresAt) <= this.now().getTime()) return "not-found";
+    if (round.revision !== input.revision || round.queue[0]?.id !== input.taskId) return "conflict";
+    const task = round.queue[0]!;
+    const responseMatches = input.response === "mastered" || (task.exercise === "self-rating"
+      ? input.response === "know" || input.response === "vague" || input.response === "unknown"
+      : input.response === "correct" || input.response === "incorrect");
+    if (!responseMatches) return "conflict";
+    const book = client.wordbooks.find((item) => item.id === round.wordbookId && !item.deletedAt);
+    const target = book?.words.find((word) => word.id === task.wordId);
+    if (!book || !target) return "not-found";
+
+    const previous: StudyRoundUndoEntry["previous"] = {
+      queue: round.queue.map((item) => ({ ...item })),
+      passedTaskKeys: [...round.passedTaskKeys],
+      completedWordIds: [...round.completedWordIds],
+      masteredWordIds: [...round.masteredWordIds],
+      vagueWordIds: [...round.vagueWordIds],
+      unknownWordIds: [...round.unknownWordIds],
+      ...(round.completedAt ? { completedAt: round.completedAt } : {}),
+    };
+    const eventIds: string[] = [];
+    const append = (event: LearningEventInput) => { eventIds.push(this.appendLearningEvent(state, client, book, target, event).id); };
+
+    const passed = input.response === "know" || input.response === "correct";
+    if (input.response === "mastered") {
+      // Marked as known: leaves automatic review until restored from word management.
+      append({ kind: "mark", wordbookId: book.id, wordId: target.id, level: 4 });
+      round.queue = round.queue.filter((queuedTask) => queuedTask.wordId !== target.id);
+      for (const exercise of round.exerciseTypes) {
+        const key = roundTaskKey({ wordId: target.id, exercise });
+        if (!round.passedTaskKeys.includes(key)) round.passedTaskKeys.push(key);
+      }
+      if (!round.completedWordIds.includes(target.id)) round.completedWordIds.push(target.id);
+      if (!round.masteredWordIds.includes(target.id)) round.masteredWordIds.push(target.id);
+    } else {
+      round.queue.shift();
+    }
+    if (input.response !== "mastered" && passed) {
+      const key = roundTaskKey(task);
+      if (!round.passedTaskKeys.includes(key)) round.passedTaskKeys.push(key);
+    } else if (input.response !== "mastered") {
+      const verdict = input.response === "vague" ? "vague" : "unknown";
+      append(round.mode === "new"
+        ? { kind: "new", wordbookId: book.id, wordId: target.id, verdict }
+        : { kind: "flashcard", wordbookId: book.id, wordId: target.id, verdict });
+      const collection = verdict === "vague" ? round.vagueWordIds : round.unknownWordIds;
+      if (!collection.includes(target.id)) collection.push(target.id);
+      // Re-test soon (after 3-5 other cards) instead of at the far end of the queue.
+      const suggested = input.retryTaskId;
+      const retryId = suggested && suggested !== task.id && !round.queue.some((queued) => queued.id === suggested)
+        ? suggested
+        : randomUUID();
+      const retry = { ...task, id: retryId };
+      round.queue.splice(Math.min(round.queue.length, retryOffset(retry.id)), 0, retry);
+    }
+
+    const completed = input.response !== "mastered" && round.exerciseTypes.every((exercise) =>
+      round.passedTaskKeys.includes(roundTaskKey({ wordId: target.id, exercise })),
+    );
+    if (completed && !round.completedWordIds.includes(target.id)) {
+      append(round.mode === "new"
+        ? { kind: "new", wordbookId: book.id, wordId: target.id, verdict: "know" }
+        : { kind: "flashcard", wordbookId: book.id, wordId: target.id, verdict: "know" });
+      round.completedWordIds.push(target.id);
+    }
+
+    this.rememberRoundOperation(round, input.operationId);
+    const now = this.now();
+    round.revision += 1;
+    round.updatedAt = now.toISOString();
+    round.expiresAt = new Date(now.getTime() + STUDY_ROUND_TTL_MS).toISOString();
+    if (round.queue.length === 0) round.completedAt = round.updatedAt;
+    round.undo = [...(round.undo ?? []), { revisionAfter: round.revision, eventIds, previous }].slice(-MAX_ROUND_UNDO);
+    return "updated";
+  }
+  private applyRoundUndo(client: ClientData, round: StudyRound, revision: number, operationId?: string): "updated" | "not-found" | "conflict" {
+    if (operationId && round.processedOperationIds.includes(operationId)) return "updated";
+    if (Date.parse(round.expiresAt) <= this.now().getTime()) return "not-found";
+    const entry = round.undo?.at(-1);
+    if (round.revision !== revision || !entry || entry.revisionAfter !== round.revision) return "conflict";
+    // Reopening a finished round must not leave two active rounds of the same kind.
+    if (round.completedAt && client.studyRounds.some((other) => other.id !== round.id && !other.completedAt
+      && Date.parse(other.expiresAt) > this.now().getTime()
+      && other.wordbookId === round.wordbookId && other.mode === round.mode && other.scope === round.scope)) {
+      return "conflict";
+    }
+    const retracted = new Set(entry.eventIds);
+    if (retracted.size) client.events = client.events.filter((event) => !retracted.has(event.id));
+    round.queue = entry.previous.queue.map((task) => ({ ...task }));
+    round.passedTaskKeys = [...entry.previous.passedTaskKeys];
+    round.completedWordIds = [...entry.previous.completedWordIds];
+    round.masteredWordIds = [...entry.previous.masteredWordIds];
+    round.vagueWordIds = [...entry.previous.vagueWordIds];
+    round.unknownWordIds = [...entry.previous.unknownWordIds];
+    if (entry.previous.completedAt) round.completedAt = entry.previous.completedAt; else delete round.completedAt;
+    if (operationId) this.rememberRoundOperation(round, operationId);
+    const now = this.now();
+    round.revision += 1;
+    round.updatedAt = now.toISOString();
+    round.expiresAt = new Date(now.getTime() + STUDY_ROUND_TTL_MS).toISOString();
+    const rest = (round.undo ?? []).slice(0, -1);
+    // The restored round equals the state right after the previous answer, so that entry stays undoable.
+    if (rest.length) rest[rest.length - 1] = { ...rest[rest.length - 1]!, revisionAfter: round.revision };
+    round.undo = rest;
+    return "updated";
   }
   async recordEvent(clientId: string, input: LearningEventInput): Promise<LearningEvent | null> { return await this.mutateClient(clientId, (state) => {
     const client = this.client(state, clientId); const book = client.wordbooks.find((item) => item.id === input.wordbookId && !item.deletedAt);

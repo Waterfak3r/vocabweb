@@ -341,7 +341,22 @@ export type StudyRoundView = {
   canUndo: boolean
   /** Words missed or answered fuzzily in this round. */
   mistakes: StudyRoundMistake[]
+  /** Start/get only: every queued word and its rating preview, so the round can advance locally. */
+  words?: LearningQueueItem[]
+  previews?: Record<string, StudyReviewPreview>
 }
+/** One queued round action; the server applies a batch in order, each operation id at most once. */
+export type StudyRoundSyncOperation =
+  | {
+    type: 'answer'
+    taskId: string
+    response: LearningVerdict | 'correct' | 'incorrect' | 'mastered'
+    operationId: string
+    revision: number
+    retryTaskId?: string
+  }
+  | { type: 'undo'; operationId: string; revision: number }
+export type StudyRoundSyncResult = { applied: number; round: StudyRoundView }
 export type StudyReviewPreview = {
   unknown?: string
   vague?: string
@@ -1301,7 +1316,7 @@ function parseStudyRoundMistakes(value: unknown): StudyRoundMistake[] {
   })
 }
 
-function parseStudyRound(value: unknown): StudyRoundView | null {
+export function parseStudyRound(value: unknown): StudyRoundView | null {
   if (
     !isRecord(value)
     || !isText(value.id)
@@ -1373,7 +1388,27 @@ function parseStudyRound(value: unknown): StudyRoundView | null {
     preview: parseStudyReviewPreview(value.preview),
     canUndo: value.canUndo === true,
     mistakes: parseStudyRoundMistakes(value.mistakes),
+    ...parseStudyRoundDetail(value),
   }
+}
+
+function parseStudyRoundDetail(value: Record<string, unknown>): Pick<StudyRoundView, 'words' | 'previews'> {
+  if (!Array.isArray(value.words)) return {}
+  const words = value.words.map(parseLearningQueueItem).filter((word): word is LearningQueueItem => word !== null)
+  const previews: Record<string, StudyReviewPreview> = {}
+  if (isRecord(value.previews)) {
+    for (const [wordId, raw] of Object.entries(value.previews)) {
+      const preview = parseStudyReviewPreview(raw)
+      if (preview) previews[wordId] = preview
+    }
+  }
+  return { words, previews }
+}
+
+export function parseStudyRoundSyncResult(value: unknown): StudyRoundSyncResult | null {
+  if (!isRecord(value) || !isCount(value.applied) || !Number.isInteger(value.applied)) return null
+  const round = parseStudyRound(value.round)
+  return round ? { applied: value.applied, round } : null
 }
 
 function parseStudyRoundStart(value: unknown): { round: StudyRoundView; resumed: boolean } | null {
@@ -1679,9 +1714,9 @@ export class WorkspaceApi {
   getStudyRound(id: string) {
     return this.json(`api/study/rounds/${encodeURIComponent(id)}`, {}, parseStudyRound)
   }
-  getStudyRoundTaskOptions(id: string, taskId: string, meaningPreference: MeaningPreference) {
+  getStudyRoundTaskOptions(id: string, taskId: string, meaningPreference: MeaningPreference, wordId?: string) {
     return this.json(
-      `api/study/rounds/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/options?meaningPreference=${meaningPreference}`,
+      `api/study/rounds/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/options?meaningPreference=${meaningPreference}${wordId ? `&wordId=${encodeURIComponent(wordId)}` : ''}`,
       {},
       parseStudyRoundTaskOptions,
     )
@@ -1713,6 +1748,17 @@ export class WorkspaceApi {
       `api/study/rounds/${encodeURIComponent(id)}/answers`,
       { method: 'POST', body: JSON.stringify(input) },
       parseStudyRound,
+    )
+  }
+  /**
+   * Send queued answers/undos in one request. `keepalive` lets the request outlive the page (pagehide).
+   * 409/404 errors carry `details.applied` (and `details.round` for 409) so the caller knows what landed.
+   */
+  syncStudyRound(id: string, operations: StudyRoundSyncOperation[], options: { keepalive?: boolean } = {}) {
+    return this.json(
+      `api/study/rounds/${encodeURIComponent(id)}/sync`,
+      { method: 'POST', body: JSON.stringify({ operations }), ...(options.keepalive ? { keepalive: true } : {}) },
+      parseStudyRoundSyncResult,
     )
   }
   recordStudyEvent(event: LearningEvent) { return this.json('api/study/events', { method: 'POST', body: JSON.stringify(event) }, (value) => value) }
