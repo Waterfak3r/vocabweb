@@ -64,7 +64,7 @@ export function HomePage() {
   >({ status: 'loading' })
   const todayRequest = useRef(0)
   const wordbookItems = useWordbook(selectWordbookItems)
-  const { summary, source: summarySource, isRefreshing, refresh } = useStudySummary(wordbookItems)
+  const { summary, source: summarySource, isRefreshing, hasNoWordbooks, refresh } = useStudySummary(wordbookItems)
   const loadPopular = useCallback(async () => {
     const engagementApi = getEngagementApi()
     if (!engagementApi) {
@@ -410,8 +410,11 @@ export function HomePage() {
             </div>
             {isRemote && recent && (
               <p className="study-recent">
-                最近学习：<strong>「{recent.title}」</strong>
+                最近学习：<Link to="/wordbook"><strong>「{recent.title}」</strong></Link>
               </p>
+            )}
+            {hasNoWordbooks && (
+              <Link className="study-start-link" to="/marketplace">选一本词书开始背 →</Link>
             )}
           </section>
 

@@ -25,6 +25,7 @@ import {
 } from '../../data/workspaceApi'
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts'
 import { usePronounce } from '../../hooks/usePronounce'
+import { glossLines, singleLineGloss } from '../../domain/zhMeaningEmphasis'
 import { meaningChoiceShortcutIndex } from '../../lib/keyboard'
 import { applyLocalAnswer, newUuid, progressOf, type RoundProgress, type RoundResponse } from './roundEngine'
 
@@ -36,6 +37,8 @@ type SyncedFlashcardRoundProps = {
   shortcuts: StudyShortcutPreferences
   accent: EnglishAccent
   onProgressCommitted?: () => void
+  /** Offered once today's standard round is used up: reopen the window on the ahead scope. */
+  onStudyAhead?: () => void
   onClose: () => void
 }
 
@@ -76,7 +79,7 @@ function emptyRoundCopy(scope: StudyRoundScope, mode: StudyRoundMode) {
 function shortMeaning(item: LearningQueueItem | undefined): { pos?: string; definition?: string } {
   if (!item) return {}
   const first = item.meanings.find((meaning) => meaning.definition.trim()) ?? item.meanings[0]
-  const zh = item.zhMeaning?.replace(/\\r\\n|\\[rn]/g, '\n').split(/\r?\n/).map((line) => line.trim()).find(Boolean)
+  const zh = item.zhMeaning ? glossLines(item.zhMeaning)[0] : undefined
   const definition = zh || first?.definition.trim()
   // A Chinese line carries its own part of speech (`vt. 放弃`); the English one would not match it.
   const pos = zh ? undefined : first?.pos?.trim() || undefined
@@ -111,6 +114,7 @@ export function SyncedFlashcardRound({
   shortcuts,
   accent,
   onProgressCommitted,
+  onStudyAhead,
   onClose,
 }: SyncedFlashcardRoundProps) {
   const api = getWorkspaceApi()
@@ -555,7 +559,10 @@ export function SyncedFlashcardRound({
   }
   if (base.wordIds.length === 0) {
     const copy = emptyRoundCopy(base.scope, base.mode)
-    return <EmptyState title={copy.title} body={copy.body} action={<Button onClick={onClose}>关闭窗口</Button>} />
+    const ahead = base.scope === 'standard' && onStudyAhead
+    return <EmptyState title={copy.title} body={copy.body} action={ahead
+      ? <span className="study-empty-actions"><Button onClick={onStudyAhead}>{scopeLabel('ahead', base.mode)}</Button><Button variant="secondary" onClick={onClose}>关闭窗口</Button></span>
+      : <Button onClick={onClose}>关闭窗口</Button>} />
   }
   if (roundFinished) {
     const remainingNew = todayPlan ? Math.max(0, todayPlan.new.target - todayPlan.new.completed) : null
@@ -597,6 +604,10 @@ export function SyncedFlashcardRound({
       {error && <p className="study-round-error" role="alert">{error}</p>}
       <div>
         {hasMore ? <Button disabled={busy} onClick={() => { void start() }}>再来一组</Button> : null}
+        {!hasMore && todayPlan && base.scope !== 'backlog' && onStudyAhead
+          // Wait for this round's answers to land, or the ahead round could pick the same words again.
+          ? <Button variant="secondary" disabled={busy || !allSynced} onClick={onStudyAhead}>{scopeLabel('ahead', base.mode)}</Button>
+          : null}
         {canUndo && <Button variant="secondary" disabled={busy} onClick={undo}>撤销上一题{undoKey ? '（Z）' : ''}</Button>}
         <Button variant="secondary" onClick={onClose}>关闭窗口</Button>
       </div>
@@ -694,7 +705,7 @@ export function SyncedFlashcardRound({
               onClick={() => chooseOption(option, task?.id ?? '')}
             >
               <b>{String.fromCharCode(65 + index)}</b>
-              <span><strong>{option.pos}</strong>{option.definition}</span>
+              <span><strong>{option.pos}</strong>{singleLineGloss(option.definition)}</span>
               {selectedOption && <small>释义来源：{option.word}</small>}
             </button>
           })}

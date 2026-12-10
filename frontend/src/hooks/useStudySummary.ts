@@ -9,6 +9,8 @@ export type UseStudySummary = {
   summary: StudySummary
   source: StudySummarySource
   isRefreshing: boolean
+  /** The backend answered and this client has no study wordbooks yet (false while unknown). */
+  hasNoWordbooks: boolean
   refresh: () => Promise<void>
 }
 
@@ -35,6 +37,7 @@ export function useStudySummary(items: readonly WordbookItem[]): UseStudySummary
   const localSummary = useMemo(() => deriveLocalStudySummary(items), [items])
   const [remote, setRemote] = useState<StudySummary | null>(null)
   const [isRefreshing, setIsRefreshing] = useState(false)
+  const [hasNoWordbooks, setHasNoWordbooks] = useState(false)
   const activeRef = useRef(true)
   const runIdRef = useRef(0)
 
@@ -42,6 +45,7 @@ export function useStudySummary(items: readonly WordbookItem[]): UseStudySummary
     const api = hasWorkspaceApi() ? getWorkspaceApi() : null
     if (!api) {
       setRemote(null)
+      setHasNoWordbooks(false)
       return
     }
     const runId = (runIdRef.current += 1)
@@ -52,8 +56,9 @@ export function useStudySummary(items: readonly WordbookItem[]): UseStudySummary
       if (!isCurrent()) return
       // Empty list falls back to the local rendering, per the honest-fallback rule.
       setRemote(wordbooks.length > 0 ? summarizeMyWordbooks(wordbooks) : null)
+      setHasNoWordbooks(wordbooks.length === 0)
     } catch {
-      if (isCurrent()) setRemote(null)
+      if (isCurrent()) { setRemote(null); setHasNoWordbooks(false) }
     } finally {
       if (isCurrent()) setIsRefreshing(false)
     }
@@ -75,6 +80,7 @@ export function useStudySummary(items: readonly WordbookItem[]): UseStudySummary
     summary: useRemote ? remote : localSummary,
     source: useRemote ? 'remote' : 'local',
     isRefreshing,
+    hasNoWordbooks,
     refresh,
   }
 }

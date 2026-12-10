@@ -81,10 +81,19 @@ function parseLine(line: string, fieldAsGeneral = false): ZhMeaningLine {
   return { label, segments }
 }
 
+/** Non-empty trimmed lines of a gloss. A few ECDICT glosses carry escaped line breaks as literal text (`第一的\r`): treat them as breaks. */
+export function glossLines(text: string): string[] {
+  return text.replace(/\\r\\n|\\[rn]/g, '\n').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+}
+
+/** A gloss on one line, senses joined with a separator — for compact spots such as choice options. */
+export function singleLineGloss(text: string): string {
+  return glossLines(text).join('；')
+}
+
 /** Lines of a Chinese gloss with the primary senses marked. Pure and cheap: safe to call per render. */
 export function parseZhMeaning(text: string): ZhMeaningLine[] {
-  // A few ECDICT glosses carry escaped line breaks as literal text (`第一的\r`): treat them as breaks.
-  const lines = text.replace(/\\r\\n|\\[rn]/g, '\n').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  const lines = glossLines(text)
   const parsed = lines.map((line) => parseLine(line))
   if (parsed.some((line) => line.segments.some((segment) => segment.primary))) return parsed
   const firstField = lines.findIndex((line) => FIELD_LABEL.test(line))

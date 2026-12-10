@@ -1342,3 +1342,12 @@ button.account-heatmap-cell:focus-visible { position: relative; z-index: 1; outl
   .account-style-options { grid-template-columns: 1fr; }
   .account-quick-switch { grid-template-columns: 1fr; }
 }
+
+/* Skeletons take the loaded panels' height, so the sections below do not jump when the profile arrives. */
+.account-stats:has(.account-metrics-loading) { height: 79px; }
+.account-stats .account-metrics-loading { min-height: 0; height: 100%; }
+.account-activity:has(.account-activity-panel-loading) { min-height: 380px; }
+@media (max-width: 640px) {
+  .account-stats:has(.account-metrics-loading) { height: 90px; }
+  .account-activity:has(.account-activity-panel-loading) { min-height: 670px; }
+}
