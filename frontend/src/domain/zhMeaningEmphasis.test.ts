@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseZhMeaning, type ZhMeaningLine } from './zhMeaningEmphasis'
+import { parseZhMeaning, singleLineGloss, type ZhMeaningLine } from './zhMeaningEmphasis'
 
 /** `n. **书, 书籍**, 帐簿`: the line as text with the primary runs wrapped in ** **. */
 function marked(line: ZhMeaningLine) {
@@ -64,5 +64,11 @@ describe('parseZhMeaning', () => {
       'art. **[计] 累加器, 加法器**',
     ])
     expect(render('n. 书\nv. 预订')).toEqual(['n. **书**', 'v. **预订**'])
+  })
+})
+
+describe('singleLineGloss', () => {
+  it('joins real and escaped line breaks into one line', () => {
+    expect(singleLineGloss('n. 第一\r\nadj. 首要的\n')).toBe('n. 第一；adj. 首要的')
   })
 })

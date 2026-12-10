@@ -372,6 +372,7 @@ export function WordbookPage() {
   const [showRecycle, setShowRecycle] = useState(false)
   const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
   const api = getWorkspaceApi()
   // Study answers an earlier tab could not deliver (closed offline, crashed) go out on the next visit;
   // once they land, the progress shown (and cached) for this page is refreshed.
@@ -573,6 +574,7 @@ export function WordbookPage() {
       setBooks([])
       setLoading(false)
       setNotice('未配置后端地址，无法读取单词本。')
+      setLoadFailed(true)
       return false
     }
     try {
@@ -584,13 +586,15 @@ export function WordbookPage() {
       setBooks(mapped)
       setSelectedId((current) => preferId ?? (mapped.some((book) => book.id === current) ? current : mapped[0]?.id ?? ''))
       setNotice('')
+      setLoadFailed(false)
       setLoading(false)
       void api.listFavorites().then(setFavoriteCatalog).catch(() => undefined)
       // Guests have no uploads; on first load the auth effect below fetches them once auth is known.
       if (includeUploads && signedInRef.current) void api.listUploads().then(setUploadCatalog).catch(() => undefined)
       return true
     } catch {
-      setNotice('单词本加载失败，请确认后端服务可用后重试。')
+      setNotice('单词本加载失败，请检查网络后重试。')
+      setLoadFailed(true)
       return false
     } finally {
       setLoading(false)
@@ -1223,7 +1227,9 @@ export function WordbookPage() {
       <section className="workspace-page workspace-page-empty" aria-labelledby="workspace-empty-title">
         <h1 id="workspace-empty-title" className="workspace-visually-hidden">我的单词本</h1>
         {workspaceSidebar}
-        <div ref={workspaceMainRef} className="workspace-main"><section className="workspace-empty-page">{books.length > 0
+        <div ref={workspaceMainRef} className="workspace-main"><section className="workspace-empty-page">{loadFailed && books.length === 0
+          ? <EmptyState title="单词本没有加载出来" body={notice} action={<Button onClick={() => { void refreshMyWordbooks() }}>重新加载</Button>} />
+          : books.length > 0
           ? <EmptyState title="没有符合筛选的词本" body={notice || '换个关键词或分类试试。'} action={<Button onClick={() => { setBookQuery(''); setBookCategory('全部') }}>清除筛选</Button>} />
           : <EmptyState title="先选一本词书开始背" body={notice || '单词广场有四级、六级、考研、专四等现成词书，加入后就能开始背；也可以自己建一本，粘贴词表或上传文档导入。'} action={<span className="workspace-empty-actions"><ButtonLink to="/marketplace">去单词广场选词书</ButtonLink><Button variant="secondary" onClick={createBook}>自己创建单词本</Button></span>} />}</section></div>
       </section>
@@ -1532,6 +1538,7 @@ export function WordbookPage() {
         accent={pronunciationPreferences.accent}
         returnFocus={studyReturnFocusRef.current}
         onProgressCommitted={scheduleStudyProgressRefresh}
+        onStudyAhead={() => setStudyScope('ahead')}
         onClose={() => void exitStudy()}
       />}
       {showImporter && <Suspense fallback={null}>
@@ -1917,6 +1924,7 @@ function StudySessionDialog({
   returnFocus,
   dictationPool,
   onProgressCommitted,
+  onStudyAhead,
   onClose,
 }: {
   book: WorkspaceBook
@@ -1928,6 +1936,7 @@ function StudySessionDialog({
   accent: EnglishAccent
   returnFocus: HTMLElement | null
   onProgressCommitted?: () => void
+  onStudyAhead?: () => void
   onClose: () => void
 }) {
   const [sessionBook] = useState(book)
@@ -1939,7 +1948,7 @@ function StudySessionDialog({
   return <div className="workspace-modal-backdrop study-session-backdrop" role="presentation">
     <section ref={dialogRef} className="workspace-study-modal" role="dialog" aria-modal="true" aria-label={`${mode === 'new' ? '新词学习' : mode === 'review' ? '复习巩固' : '听写训练'}悬浮窗口`} tabIndex={-1}>
       <button type="button" className="workspace-modal-close session-close" aria-label="关闭学习窗口" onClick={requestClose}>×</button>
-      <WordbookStudyMode book={sessionBook} dictationPool={dictationPool} mode={mode} scope={scope} preferences={preferences} shortcuts={shortcuts} accent={accent} onProgressCommitted={onProgressCommitted} onExit={onClose} registerCloseGuard={registerCloseGuard} />
+      <WordbookStudyMode book={sessionBook} dictationPool={dictationPool} mode={mode} scope={scope} preferences={preferences} shortcuts={shortcuts} accent={accent} onProgressCommitted={onProgressCommitted} onStudyAhead={onStudyAhead} onExit={onClose} registerCloseGuard={registerCloseGuard} />
     </section>
   </div>
 }
@@ -1953,6 +1962,7 @@ function WordbookStudyMode({
   shortcuts,
   accent,
   onProgressCommitted,
+  onStudyAhead,
   onExit,
   registerCloseGuard,
 }: {
@@ -1964,6 +1974,7 @@ function WordbookStudyMode({
   shortcuts: StudyShortcutPreferences
   accent: EnglishAccent
   onProgressCommitted?: () => void
+  onStudyAhead?: () => void
   onExit: () => void
   registerCloseGuard?: (handler: () => void) => void
 }) {
@@ -1978,6 +1989,7 @@ function WordbookStudyMode({
         shortcuts={shortcuts}
         accent={accent}
         onProgressCommitted={onProgressCommitted}
+        onStudyAhead={onStudyAhead}
         onClose={onExit}
       />
     </section>

@@ -825,6 +825,27 @@
   font-weight: 600;
 }
 
+.study-recent a {
+  text-decoration: none;
+}
+
+.study-recent a:hover strong {
+  text-decoration: underline;
+}
+
+.study-start-link {
+  display: inline-block;
+  margin-top: 0.65rem;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.study-start-link:hover {
+  text-decoration: underline;
+}
+
 .steps-card {
   padding-bottom: 0.8rem;
 }
