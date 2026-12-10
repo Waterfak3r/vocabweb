@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { createAccountAvatar, decodeAccountAvatar } from "../account-avatar.js";
 import { BaseStore, completedReviewLanes, effectiveStudyPreferences, type StudyResourceLimits, type StudyRoundSelectionContext } from "./store.js";
-import { orderNewWords, shouldShuffleNewWords } from "./new-word-order.js";
+import { pickNewWords, shouldShuffleNewWords } from "./new-word-order.js";
 import {
   clone,
   EMPTY,
@@ -897,15 +897,17 @@ export class SqliteStudyStore extends BaseStore {
     const db = await this.open();
     const tz = context.fsrs.timeZone;
     const today = learningDayOf(context.now.getTime(), tz);
+    const excluded = context.excludeWordIds;
+    const available = (ids: string[], limit: number) => ids.filter((id) => !excluded.has(id)).slice(0, limit);
     if (context.mode === "new") {
+      // Drive from the learned words (the per-book FSRS index), not from every word in the book.
       const completedToday = (db.prepare(`
         SELECT COUNT(*) AS count FROM study_states s
-        JOIN wordbook_words w
-          ON w.client_id = s.client_id
-          AND w.wordbook_id = s.wordbook_id
-          AND w.id = s.wordbook_word_id
-          AND w.deleted_at IS NULL
         WHERE s.client_id = ? AND s.wordbook_id = ? AND s.fsrs_first_learned_at >= ? AND s.fsrs_first_learned_at < ?
+          AND EXISTS (
+            SELECT 1 FROM wordbook_words w
+            WHERE w.client_id = s.client_id AND w.wordbook_id = s.wordbook_id AND w.id = s.wordbook_word_id AND w.deleted_at IS NULL
+          )
       `).get(
         context.clientId,
         context.wordbookId,
@@ -916,11 +918,9 @@ export class SqliteStudyStore extends BaseStore {
         ? Math.min(context.groupSize, Math.max(1, context.preferences.plan.newWords))
         : Math.min(context.groupSize, Math.max(0, context.preferences.plan.newWords - completedToday));
       if (limit === 0) return [];
-      const order = context.preferences.plan.newWordOrder;
-      if (order !== "book") {
-        // Shuffled or automatic: rank the whole book (one indexed scan of id + word, a few ms for 5k words).
-        const rows = db.prepare(`
-          SELECT w.id, w.normalized_word AS word, COALESCE(s.fsrs_level, 0) AS level
+      if (context.preferences.plan.newWordOrder === "book") {
+        return available((db.prepare(`
+          SELECT w.id
           FROM wordbook_words w
           LEFT JOIN study_states s
             ON s.client_id = ?
@@ -929,27 +929,22 @@ export class SqliteStudyStore extends BaseStore {
           WHERE w.client_id = ?
             AND w.wordbook_id = ?
             AND w.deleted_at IS NULL
+            AND COALESCE(s.fsrs_level, 0) = 0
           ORDER BY w.position
-        `).all(context.clientId, context.clientId, context.wordbookId) as Array<{ id: string; word: string; level: number }>;
-        if (shouldShuffleNewWords(order, () => rows.map((row) => row.word))) {
-          return orderNewWords(rows.filter((row) => row.level === 0), true).slice(0, limit).map((row) => row.id);
-        }
-        return rows.filter((row) => row.level === 0).slice(0, limit).map((row) => row.id);
+          LIMIT ?
+        `).all(context.clientId, context.clientId, context.wordbookId, limit + excluded.size) as Array<{ id: string }>).map((row) => row.id), limit);
       }
-      return (db.prepare(`
-        SELECT w.id
-        FROM wordbook_words w
-        LEFT JOIN study_states s
-          ON s.client_id = ?
-          AND s.wordbook_id = w.wordbook_id
-          AND s.wordbook_word_id = w.id
-        WHERE w.client_id = ?
-          AND w.wordbook_id = ?
-          AND w.deleted_at IS NULL
-          AND COALESCE(s.fsrs_level, 0) = 0
-        ORDER BY w.position
-        LIMIT ?
-      `).all(context.clientId, context.clientId, context.wordbookId, limit) as Array<{ id: string }>).map((row) => row.id);
+      // Shuffled or automatic: rank the in-memory word list (already in book order), skipping only the
+      // learned words read from the covering FSRS index. No per-word SQL row for the whole book.
+      const learned = new Set((db.prepare(`
+        SELECT wordbook_word_id AS id FROM study_states
+        WHERE client_id = ? AND wordbook_id = ? AND fsrs_level > 0
+      `).all(context.clientId, context.wordbookId) as Array<{ id: string }>).map((row) => row.id));
+      return pickNewWords(
+        context.words.filter((word) => !learned.has(word.id) && !excluded.has(word.id)),
+        shouldShuffleNewWords(context.preferences.plan.newWordOrder, context.words),
+        limit,
+      ).map((word) => word.id);
     }
 
     const base = `
@@ -966,13 +961,19 @@ export class SqliteStudyStore extends BaseStore {
     `;
     const columns = `s.wordbook_word_id AS id, s.last_studied_at, ${FSRS_COLUMNS}`;
     if (context.scope === "ahead") {
-      return (db.prepare(`
+      return available((db.prepare(`
         SELECT s.wordbook_word_id AS id ${base}
           AND s.fsrs_due > ?
           AND (s.fsrs_last_review_at IS NULL OR s.fsrs_last_review_at < ?)
         ORDER BY s.fsrs_due, w.position
         LIMIT ?
-      `).all(context.clientId, context.wordbookId, context.now.toISOString(), new Date(learningDayStart(today, tz)).toISOString(), context.groupSize) as Array<{ id: string }>).map((row) => row.id);
+      `).all(
+        context.clientId,
+        context.wordbookId,
+        context.now.toISOString(),
+        new Date(learningDayStart(today, tz)).toISOString(),
+        context.groupSize + excluded.size,
+      ) as Array<{ id: string }>).map((row) => row.id), context.groupSize);
     }
 
     const due = db.prepare(`
@@ -986,6 +987,7 @@ export class SqliteStudyStore extends BaseStore {
       backlog: [],
     };
     for (const row of due) {
+      if (excluded.has(row.id)) continue;
       const state = fsrsStateFromRow(row, tz);
       const lane = studyReviewLane(state, context.now);
       if (lane) lanes[lane].push({ id: row.id, state });
