@@ -604,9 +604,10 @@ export function SyncedFlashcardRound({
       {error && <p className="study-round-error" role="alert">{error}</p>}
       <div>
         {hasMore ? <Button disabled={busy} onClick={() => { void start() }}>再来一组</Button> : null}
-        {!hasMore && todayPlan && base.scope !== 'backlog' && onStudyAhead
+        {!hasMore && todayPlan && base.scope !== 'backlog' && (base.scope === 'ahead' || onStudyAhead)
           // Wait for this round's answers to land, or the ahead round could pick the same words again.
-          ? <Button variant="secondary" disabled={busy || !allSynced} onClick={onStudyAhead}>{scopeLabel('ahead', base.mode)}</Button>
+          // Already on the ahead scope, the window stays open: deal the next ahead group in place.
+          ? <Button variant="secondary" disabled={busy || !allSynced} onClick={base.scope === 'ahead' ? () => { void start() } : onStudyAhead}>{scopeLabel('ahead', base.mode)}</Button>
           : null}
         {canUndo && <Button variant="secondary" disabled={busy} onClick={undo}>撤销上一题{undoKey ? '（Z）' : ''}</Button>}
         <Button variant="secondary" onClick={onClose}>关闭窗口</Button>

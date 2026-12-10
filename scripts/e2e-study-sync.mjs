@@ -64,7 +64,7 @@ async function api(page, path, init = {}) {
   }, { path, init, clientIdKey });
 }
 
-async function createBook(page, title, count) {
+async function createBook(page, title, count, perDay = count) {
   const created = await api(page, "/api/my/wordbooks", { method: "POST", body: JSON.stringify({ title, words: words(title.replace(/[^a-z]/g, ""), count) }) });
   assert.equal(created.status, 201, JSON.stringify(created.body));
   // One exercise per word and a daily plan large enough for the whole group.
@@ -73,7 +73,7 @@ async function createBook(page, title, count) {
     method: "PATCH",
     body: JSON.stringify({
       studyPreferences: {
-        plan: { newWords: count, dictation: 0, backlogReviews: 0, groupSize: count },
+        plan: { newWords: perDay, dictation: 0, backlogReviews: 0, groupSize: Math.max(5, perDay) },
         modes: { new: mode, review: mode, dictation: { meaningPreference: "zh", showExamples: true, showPhonetic: false, autoPlayAudio: false, underlineMistakes: true, showMeaning: true, showCharacterMask: false } },
       },
     }),
@@ -270,6 +270,40 @@ async function main() {
     assert.equal(await offlinePage.evaluate(() => window.__stayed === true), true, "页面状态应保留");
     await offlineContext.close();
     step("离线时后台预取失败不会整页刷新");
+
+    // 7. After an ahead group, the summary's 提前学习 deals the next ahead group in the same window.
+    const aheadPage = await context.newPage();
+    aheadPage.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+    await aheadPage.goto("/");
+    await createBook(aheadPage, "aheadbook", 15, 5);
+    ({ dialog, roundId } = await openNewWords(aheadPage, "aheadbook"));
+    const dealt = new Set();
+    const finishGroup = async (label) => {
+      for (const wordId of (await serverRound(aheadPage, roundId)).wordIds) dealt.add(wordId);
+      for (let index = 0; index < 5; index += 1) {
+        await aheadPage.keyboard.press("3");
+        if (index < 4) await dialog.getByText(`已完成 ${index + 1} / 5 词`).waitFor();
+      }
+      await dialog.locator(".synced-round-summary").waitFor({ timeout: 5_000 });
+      await dialog.getByText(/已完成 5 词/).waitFor();
+      const next = dialog.locator(".synced-round-summary").getByRole("button", { name: "提前学习" });
+      await waitFor(async () => await next.isEnabled(), `${label}后「提前学习」未就绪`);
+      return next;
+    };
+    for (const label of ["今日新词", "第 1 组提前学习"]) {
+      const next = await finishGroup(label);
+      const started = aheadPage.waitForResponse((response) => new URL(response.url()).pathname === "/api/study/rounds" && response.request().method() === "POST", { timeout: 5_000 });
+      await next.click();
+      const round = (await (await started).json()).round;
+      assert.equal(round.scope, "ahead");
+      assert.notEqual(round.id, roundId, `${label}后应开新的一组`);
+      roundId = round.id;
+      await dialog.locator("button.study-verdict.known").waitFor();
+    }
+    await finishGroup("第 2 组提前学习");
+    assert.equal(dealt.size, 15, "三组共 15 个不同的词");
+    await aheadPage.close();
+    step("提前学习完成后，结算页「提前学习」可在原窗口接着开下一组");
 
     assert.deepEqual(errors, []);
     step("无 console.error / pageerror");

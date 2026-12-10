@@ -26,7 +26,7 @@ import {
   retainedFsrsState, studyReplay, studyReviewLane, studyStateOf, studyStates,
   type FsrsContext, type StudyReviewLane, type WordStudyState,
 } from "./fsrs.js";
-import { orderNewWords, shouldShuffleNewWords } from "./new-word-order.js";
+import { pickNewWords, shouldShuffleNewWords } from "./new-word-order.js";
 import type { ClientData, State } from "./ladder.js";
 import type {
   AccountAvatar, AccountAvatarInput, AccountStudyProfile, AccountUser, BatchWordInput, BatchWordResult, CatalogAuthor, CatalogCard, CatalogConflict, CatalogContribution, CatalogContributionView,
@@ -62,6 +62,10 @@ export type StudyRoundSelectionContext = {
   fsrs: FsrsContext;
   /** Maximum words in one round (one "group"). */
   groupSize: number;
+  /** The book's live words in book order (the in-memory copy the round is built against). */
+  words: readonly WordbookWord[];
+  /** Words still queued in another unfinished round of this book and mode: never dealt twice. */
+  excludeWordIds: ReadonlySet<string>;
 };
 
 export const DEFAULT_STUDY_RESOURCE_LIMITS: StudyResourceLimits = {
@@ -1675,6 +1679,10 @@ export abstract class BaseStore implements StudyStore {
         .filter((round) => Date.parse(round.expiresAt) > nowMs && client.wordbooks.some((item) => item.id === round.wordbookId && !item.deletedAt))
         .slice(-MAX_STUDY_ROUNDS_PER_CLIENT + 1);
       const scope = input.scope ?? "standard";
+      const fsrs = this.fsrsContextFor(state, client, book);
+      const sameKind = client.studyRounds.filter((round) => round.wordbookId === book.id && round.mode === input.mode && !round.completedAt);
+      // Words learned elsewhere since an unfinished round was dealt leave it before it is resumed.
+      for (const round of sameKind) this.pruneStaleRoundWords(client, book, round, fsrs);
       const existing = client.studyRounds.find(
         (round) => round.wordbookId === book.id
           && round.mode === input.mode
@@ -1692,8 +1700,13 @@ export abstract class BaseStore implements StudyStore {
       const modePreferences = preferences.modes[input.mode];
       const events = client.events.filter((event) => event.wordbookId === book.id);
       const schedule = reviewScheduleOf(book);
-      const fsrs = this.fsrsContextFor(state, client, book);
       const groupSize = roundGroupSize(preferences);
+      // Another scope's unfinished new-word round (an ahead group kept overnight) still owns its queued
+      // words: dealing them again would teach them twice. Reviews may overlap (FSRS rates a word once a
+      // learning day), and the backlog lane is meant to include the standard round's backlog share.
+      const excludeWordIds = new Set(input.mode === "new"
+        ? sameKind.filter((round) => !round.completedAt).flatMap((round) => round.queue.map((task) => task.wordId))
+        : []);
       const indexedWordIds = await this.selectStudyRoundWordIds({
         clientId,
         wordbookId: book.id,
@@ -1705,6 +1718,8 @@ export abstract class BaseStore implements StudyStore {
         events,
         fsrs,
         groupSize,
+        words: book.words,
+        excludeWordIds,
       });
       let wordIds: string[];
       if (indexedWordIds !== null) {
@@ -1712,21 +1727,20 @@ export abstract class BaseStore implements StudyStore {
       } else {
         const states = studyStates(events, fsrs);
         const today = learningDayOf(now.getTime(), fsrs.timeZone);
+        const available = book.words.filter((word) => !excludeWordIds.has(word.id));
         let selected: WordbookWord[] = [];
         if (input.mode === "new") {
           const completedToday = book.words.filter((word) => studyStateOf(states, word.id).firstLearnedDay === today).length;
-          const unstudied = orderNewWords(
-            book.words.filter((word) => studyStateOf(states, word.id).level === 0),
-            shouldShuffleNewWords(preferences.plan.newWordOrder, () => book.words.map((word) => word.word)),
+          const limit = scope === "ahead"
+            ? Math.min(groupSize, Math.max(1, preferences.plan.newWords))
+            : Math.min(groupSize, Math.max(0, preferences.plan.newWords - completedToday));
+          selected = pickNewWords(
+            available.filter((word) => studyStateOf(states, word.id).level === 0),
+            shouldShuffleNewWords(preferences.plan.newWordOrder, book.words),
+            limit,
           );
-          if (scope === "ahead") {
-            selected = unstudied.slice(0, Math.min(groupSize, Math.max(1, preferences.plan.newWords)));
-          } else {
-            const remaining = Math.max(0, preferences.plan.newWords - completedToday);
-            selected = unstudied.slice(0, Math.min(groupSize, remaining));
-          }
         } else if (scope === "ahead") {
-          selected = book.words
+          selected = available
             .filter((word) => {
               const wordState = studyStateOf(states, word.id);
               // A word already rated today would not move (one memory update per learning day).
@@ -1737,7 +1751,7 @@ export abstract class BaseStore implements StudyStore {
             .slice(0, groupSize);
         } else {
           const lanes: Record<StudyReviewLane, WordbookWord[]> = { protected: [], regular: [], backlog: [] };
-          for (const word of book.words) {
+          for (const word of available) {
             const lane = studyReviewLane(studyStateOf(states, word.id), now);
             if (lane) lanes[lane].push(word);
           }
@@ -2041,6 +2055,36 @@ export abstract class BaseStore implements StudyStore {
       round.processedOperationIds.splice(0, round.processedOperationIds.length - MAX_PROCESSED_ROUND_OPERATIONS);
     }
   }
+  /**
+   * Remove from an unfinished new-word round every word that is no longer new but was not learned by
+   * this round (learned in another round, marked known, or dealt twice by an older release). Checks
+   * only `onlyIfStale` first when given, so the answer hot path replays one word in the common case.
+   * Returns whether the round changed (a new revision; its undo history no longer applies).
+   */
+  private pruneStaleRoundWords(client: ClientData, book: MyWordbook, round: StudyRound, fsrs: FsrsContext, onlyIfStale?: string[]): boolean {
+    if (round.mode !== "new" || round.completedAt || round.queue.length === 0) return false;
+    const learnedHere = new Set([...round.completedWordIds, ...round.masteredWordIds]);
+    const candidates = new Set((onlyIfStale ?? round.queue.map((task) => task.wordId)).filter((id) => !learnedHere.has(id)));
+    if (candidates.size === 0) return false;
+    const levelAbove0 = (ids: ReadonlySet<string>) => {
+      const states = studyStates(client.events.filter((event) => event.wordbookId === book.id && ids.has(event.wordId)), fsrs);
+      return new Set([...ids].filter((id) => studyStateOf(states, id).level > 0));
+    };
+    let stale = levelAbove0(candidates);
+    if (stale.size === 0) return false;
+    if (onlyIfStale) {
+      const rest = new Set(round.queue.map((task) => task.wordId).filter((id) => !learnedHere.has(id) && !stale.has(id)));
+      if (rest.size) stale = new Set([...stale, ...levelAbove0(rest)]);
+    }
+    const now = this.now();
+    round.queue = round.queue.filter((task) => !stale.has(task.wordId));
+    round.wordIds = round.wordIds.filter((id) => !stale.has(id));
+    delete round.undo;
+    round.revision += 1;
+    round.updatedAt = now.toISOString();
+    if (round.queue.length === 0) round.completedAt = round.updatedAt;
+    return true;
+  }
   private applyRoundAnswer(state: State, client: ClientData, round: StudyRound, input: StudyRoundAnswerInput): "updated" | "not-found" | "conflict" {
     // A replayed operation is a no-op even after the round finished or the answer was undone.
     if (round.processedOperationIds.includes(input.operationId)) return "updated";
@@ -2054,6 +2098,11 @@ export abstract class BaseStore implements StudyStore {
     const book = client.wordbooks.find((item) => item.id === round.wordbookId && !item.deletedAt);
     const target = book?.words.find((word) => word.id === task.wordId);
     if (!book || !target) return "not-found";
+    // A queue dealt before the word was learned in another round must not rate it as new again (that
+    // would rewrite its FSRS schedule): drop such words and hand the client the corrected queue.
+    if (round.mode === "new" && this.pruneStaleRoundWords(client, book, round, this.fsrsContextFor(state, client, book), [target.id])) {
+      return "conflict";
+    }
 
     const previous: StudyRoundUndoEntry["previous"] = {
       queue: round.queue.map((item) => ({ ...item })),

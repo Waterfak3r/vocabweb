@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { isMostlyAlphabetical, orderNewWords } from "../src/study/new-word-order.js";
+import { isMostlyAlphabetical, orderNewWords, pickNewWords } from "../src/study/new-word-order.js";
 import { SqliteStudyStore } from "../src/study/sqlite-store.js";
 import { InMemoryStudyStore } from "../src/study/store.js";
 import type { NewWordOrder, StudyStore, WordbookStudyPreferences } from "../src/study/types.js";
@@ -48,6 +48,14 @@ test("shuffling is stable and keeps every word exactly once", () => {
   assert.notDeepEqual(once.map((word) => word.word), ALPHABETICAL);
   assert.deepEqual(once.map((word) => word.word).sort(), [...ALPHABETICAL].sort());
   assert.deepEqual(orderNewWords(words, false), words);
+});
+
+test("picking a group equals taking the head of the full order", () => {
+  const words = Array.from({ length: 500 }, (_, index) => ({ id: `id-${index}`, word: `w${index}` }));
+  for (const limit of [0, 1, 5, 20, 100, 499, 500, 600]) {
+    assert.deepEqual(pickNewWords(words, true, limit), orderNewWords(words, true).slice(0, limit), `shuffled, limit ${limit}`);
+    assert.deepEqual(pickNewWords(words, false, limit), words.slice(0, limit), `book order, limit ${limit}`);
+  }
 });
 
 for (const [name, open] of [
