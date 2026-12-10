@@ -2,6 +2,7 @@ import '../styles/seo-guide.css'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { WordResultCard } from '../components/word/WordResultCard'
+import { ZhMeaningText } from '../components/word/ZhMeaningText'
 import { EmptyState } from '../components/ui/EmptyState'
 import { InkRule } from '../components/ui/InkRule'
 import { Button } from '../components/ui/Button'
@@ -269,7 +270,7 @@ export function HomePage() {
                   }}
                 >
                   <span>{suggestion.word}<em>{suggestion.kind === 'phrase' ? '词组' : '单词'}</em></span>
-                  {suggestion.zhMeaning && <small>{suggestion.zhMeaning}</small>}
+                  {suggestion.zhMeaning && <small><ZhMeaningText text={suggestion.zhMeaning} inline /></small>}
                 </li>
               ))}
             </ul>

@@ -3,6 +3,7 @@ import '../styles/collaboration.css'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { ContributorAvatars } from '../components/account/ContributorAvatars'
+import { MeaningText } from '../components/word/ZhMeaningText'
 import { Button } from '../components/ui/Button'
 import { EmptyState } from '../components/ui/EmptyState'
 import { ContributionSubmitDialog } from '../components/marketplace/ContributionSubmitDialog'
@@ -330,7 +331,7 @@ export function MarketplaceDetailPage() {
             {words.map((entry) => (
               <article key={entry.word}>
                 <div><strong>{entry.word}</strong><small>{entry.phonetic || '暂无音标'}</small></div>
-                <p>{entry.zhMeaning || entry.meanings[0]?.definition || '暂无释义'}</p>
+                <p>{entry.zhMeaning || entry.meanings[0]?.definition ? <MeaningText text={(entry.zhMeaning || entry.meanings[0]?.definition)!} inline /> : '暂无释义'}</p>
                 <small>{entry.meanings.slice(0, 2).map((meaning) => `${meaning.pos} ${meaning.definition}`).join('；')}</small>
               </article>
             ))}

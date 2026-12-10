@@ -3,6 +3,7 @@ import { Button } from '../../components/ui/Button'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { Flashcard } from '../../components/word/Flashcard'
 import { ShortcutHint } from '../../components/word/ShortcutHint'
+import { MeaningText } from '../../components/word/ZhMeaningText'
 import type { EnglishAccent } from '../../data/pronunciationPreferences'
 import { localLearningDay } from '../../data/reviewSchedule'
 import { StudyRoundSyncer, flushStoredStudyOutbox } from '../../data/studyRoundOutbox'
@@ -575,7 +576,7 @@ export function SyncedFlashcardRound({
         <ul>
           {mistakes.map((mistake) => <li key={mistake.wordId}>
             <strong>{mistake.word}</strong>
-            <span>{mistake.pos ? `${mistake.pos} ` : ''}{mistake.definition ?? ''}</span>
+            <span>{mistake.pos ? `${mistake.pos} ` : ''}{mistake.definition ? <MeaningText text={mistake.definition} inline /> : null}</span>
             <em className={mistake.verdict}>{mistake.verdict === 'vague' ? '模糊' : '不认识'}</em>
           </li>)}
         </ul>

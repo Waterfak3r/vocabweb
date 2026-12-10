@@ -1,6 +1,7 @@
 import type { WordbookItem } from '../../domain/types'
 import { firstAvailableMeaning, type MeaningLanguagePreference } from '../../domain/meaningSelection'
 import { Button } from '../ui/Button'
+import { MeaningText } from './ZhMeaningText'
 
 export type DictationSummaryProps = {
   total: number
@@ -46,7 +47,7 @@ export function DictationSummary({
                   <span className="dictation-wrong-word">{item.word}</span>
                   {meaning && (
                   <span className="dictation-wrong-gloss">
-                    {meaning.definition}
+                    <MeaningText text={meaning.definition} inline />
                   </span>
                   )}
                 </li>

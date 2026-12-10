@@ -76,7 +76,38 @@
 
 .meaning-definition {
   line-height: 1.55;
-  font-weight: 500;
+  font-weight: 400;
+}
+
+/* Chinese glosses: main senses bold, everything else regular (rule in domain/zhMeaningEmphasis). */
+.zh-meaning {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-weight: 400;
+}
+
+.zh-meaning-inline,
+.zh-meaning-inline .zh-meaning-line {
+  display: inline;
+}
+
+.zh-meaning-label {
+  color: var(--muted);
+  font-style: italic;
+}
+
+/* Specific enough to undo container rules such as `.market-detail-word-list strong`. */
+.zh-meaning .zh-meaning-line strong {
+  display: inline;
+  margin: 0;
+  font: inherit;
+  font-weight: 700;
+  color: inherit;
+}
+
+.chinese-meaning-list .zh-meaning {
+  gap: 0.65rem;
 }
 
 .meaning-example {

@@ -4,6 +4,9 @@ import { BrowserRouter } from 'react-router'
 import App from './App'
 import { handleChunkLoadError, whenIdle } from './lib/lazyPage'
 import { prefetchPrimaryPages, preloadRoute } from './pages/routePages'
+// Shared by most pages; reached from the entry so it ships in the entry chunk (~1 KB gzip) instead
+// of costing every page an extra request for a tiny chunk of its own.
+import './components/word/ZhMeaningText'
 
 import '@fontsource-variable/source-serif-4'
 import '@fontsource-variable/source-sans-3'
