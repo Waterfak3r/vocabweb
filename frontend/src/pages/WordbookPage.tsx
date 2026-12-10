@@ -93,6 +93,7 @@ import {
 } from '../data/reviewSchedule'
 import { dailyNewPlan, isDailyPlanComplete, remainingPlanWords, studyPlanActionLabel } from '../data/studyPlan'
 import { firstAvailableMeaning } from '../domain/meaningSelection'
+import { MeaningText } from '../components/word/ZhMeaningText'
 import type { WordbookItem } from '../domain/types'
 import { dictationProgressKey, useDictationSession } from '../features/dictation/useDictationSession'
 import { SyncedFlashcardRound } from '../features/flashcards/SyncedFlashcardRound'
@@ -137,6 +138,8 @@ type RecentStudyRow = {
   word: string
   pos: string
   definition: string
+  /** The real gloss, when there is one (definition may be a placeholder). */
+  gloss?: string
   result: string
   resultTone: 'done' | 'pending' | 'active'
   time: string
@@ -211,6 +214,7 @@ function toRecentStudyRows(
       word: activity.word,
       pos: pos || (entriesLoaded || definition ? '暂无' : '待加载'),
       definition: definition || (entriesLoaded ? '暂无' : '开始学习后显示释义'),
+      ...(definition ? { gloss: definition } : {}),
       ...activityResult(activity),
       time: formatActivityTime(activity.occurredAt),
     }
@@ -1650,7 +1654,7 @@ function RecentStudy({ activities, entries, entriesLoaded, loading, onContinue }
         <table>
           <caption className="workspace-visually-hidden">最近学习记录</caption>
           <thead><tr><th scope="col">单词</th><th scope="col">词性</th><th scope="col">释义</th><th scope="col">结果</th><th scope="col">时间</th></tr></thead>
-          <tbody>{rows.map((row) => <tr key={row.id}><th scope="row">{row.word}</th><td>{row.pos}</td><td title={row.definition}>{row.definition}</td><td><span className={row.resultTone}>{row.result}</span></td><td><time>{row.time}</time></td></tr>)}</tbody>
+          <tbody>{rows.map((row) => <tr key={row.id}><th scope="row">{row.word}</th><td>{row.pos}</td><td title={row.definition}>{row.gloss ? <MeaningText text={row.gloss} inline /> : row.definition}</td><td><span className={row.resultTone}>{row.result}</span></td><td><time>{row.time}</time></td></tr>)}</tbody>
         </table>
       </div>
     ) : <p className="workspace-data-state">{activities ? '还没有学习记录。' : '学习记录暂不可用。'}</p>}

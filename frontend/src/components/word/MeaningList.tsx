@@ -1,5 +1,6 @@
 import type { WordMeaning } from '../../domain/types'
 import { PosBadge } from '../ui/Badge'
+import { MeaningText } from './ZhMeaningText'
 
 export type MeaningListProps = {
   meanings: WordMeaning[]
@@ -15,7 +16,7 @@ export function MeaningList({ meanings, showExamples = true }: MeaningListProps)
         <li className="meaning-item" key={`${meaning.pos}-${index}`}>
           <PosBadge pos={meaning.pos} />
           <div className="meaning-text">
-            <p className="meaning-definition">{meaning.definition}</p>
+            <p className="meaning-definition"><MeaningText text={meaning.definition} /></p>
             {showExamples && meaning.example && (
               <p className="meaning-example">{meaning.example}</p>
             )}

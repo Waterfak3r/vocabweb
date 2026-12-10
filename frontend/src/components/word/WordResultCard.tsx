@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { WordEntry } from '../../domain/types'
 import { AddToWordbookButton } from './AddToWordbookButton'
 import { MeaningList } from './MeaningList'
+import { ZhMeaningText } from './ZhMeaningText'
 import { PronounceButton } from './PronounceButton'
 import { WordHeadword } from './WordHeadword'
 import styles from './WordResultCard.module.css'
@@ -63,7 +64,7 @@ export function WordResultCard({ entry, showAddAction = true }: WordResultCardPr
       </div>
       {activeLanguage === 'zh' && entry.zhMeaning ? (
         <div className="chinese-meaning-list">
-          {entry.zhMeaning.split(/\n+/).filter(Boolean).map((line, index) => <p key={`${line}-${index}`}>{line}</p>)}
+          <ZhMeaningText text={entry.zhMeaning} />
         </div>
       ) : (
         <MeaningList meanings={entry.meanings} />

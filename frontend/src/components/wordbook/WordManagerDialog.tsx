@@ -9,6 +9,7 @@ import type {
   WordStatus,
 } from '../../data/workspaceApi'
 import { useModalDialog } from '../../hooks/useModalDialog'
+import { MeaningText } from '../word/ZhMeaningText'
 import './word-manager-dialog.css'
 
 export type EditableWordbookItem = MyWordbookWord & {
@@ -111,6 +112,7 @@ const WordManagerListRow = memo(function WordManagerListRow({
   onToggle,
 }: WordManagerListRowProps) {
   const level = levelOf(entry)
+  const gloss = entry.zhMeaning || entry.meanings[0]?.definition
   return (
     <div className={`word-manager-list-row${active ? ' selected' : ''}${checked ? ' checked' : ''}`}>
       <input type="checkbox" checked={checked} aria-label={`选择 ${entry.word}`} onChange={() => onToggle(entry.id)} />
@@ -120,7 +122,7 @@ const WordManagerListRow = memo(function WordManagerListRow({
           <span className="word-manager-level" data-level={level}>{LEVEL_NAMES[level]}</span>
           {entry.suspended && <span className="word-manager-suspended" title="已标熟：不再自动复习，可在右侧恢复">已标熟</span>}
         </span>
-        <small>{entry.zhMeaning || entry.meanings[0]?.definition || '暂无释义'}</small>
+        <small>{gloss ? <MeaningText text={gloss} inline /> : '暂无释义'}</small>
       </button>
     </div>
   )
