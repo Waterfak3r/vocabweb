@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type FormEvent } from 'react'
 import type { EnglishAccent } from '../../data/pronunciationPreferences'
 import type { DictationDisplayPreferences } from '../../data/studyPreferences'
+import { wordPattern } from '../../domain/exampleSentences'
 import { selectPreferredMeanings } from '../../domain/meaningSelection'
 import type { DictationGrade, WordbookItem } from '../../domain/types'
 import { Button } from '../ui/Button'
@@ -36,39 +37,10 @@ export function characterMask(word: string) {
   return Array.from(word).map((character) => /[a-z]/i.test(character) ? '□' : character).join('')
 }
 
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
 /** Mask the target word (and common English inflections) inside an example sentence before grading. */
 export function maskWordInExample(example: string, word: string): string {
-  const trimmed = word.trim()
-  if (!trimmed) return example
-  const variants = new Set<string>([trimmed])
-  if (/^[a-z]+$/i.test(trimmed) && trimmed.length >= 3) {
-    variants.add(`${trimmed}s`)
-    variants.add(`${trimmed}es`)
-    variants.add(`${trimmed}ed`)
-    variants.add(`${trimmed}ing`)
-    variants.add(`${trimmed}d`)
-    if (/(?:[^aeiou]|qu)[aeiou][bcdfghjklmnpqrstvwz]$/i.test(trimmed)) {
-      const doubled = `${trimmed}${trimmed.slice(-1)}`
-      variants.add(`${doubled}ed`)
-      variants.add(`${doubled}ing`)
-    }
-    if (trimmed.endsWith('e') && trimmed.length >= 4) {
-      const stem = trimmed.slice(0, -1)
-      variants.add(`${stem}ing`)
-      variants.add(`${stem}ed`)
-    } else if (trimmed.endsWith('y') && trimmed.length >= 4) {
-      const stem = trimmed.slice(0, -1)
-      variants.add(`${stem}ies`)
-      variants.add(`${stem}ied`)
-    }
-  }
-  const ordered = [...variants].sort((a, b) => b.length - a.length).map(escapeRegExp)
-  const pattern = new RegExp(`(?<![A-Za-z])(?:${ordered.join('|')})(?![A-Za-z])`, 'gi')
-  return example.replace(pattern, '____')
+  const pattern = wordPattern(word)
+  return pattern ? example.replace(pattern, '____') : example
 }
 
 function DictationSpellingField({

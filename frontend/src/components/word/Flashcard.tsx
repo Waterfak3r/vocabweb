@@ -2,6 +2,7 @@ import type { WordbookItem } from '../../domain/types'
 import type { StudyDisplayPreferences } from '../../data/studyPreferences'
 import type { EnglishAccent } from '../../data/pronunciationPreferences'
 import { selectPreferredMeanings } from '../../domain/meaningSelection'
+import { ExampleSentences } from './ExampleSentences'
 import { MeaningList } from './MeaningList'
 import { PronounceButton } from './PronounceButton'
 import styles from './Flashcard.module.css'
@@ -40,6 +41,8 @@ export function Flashcard({
   },
 }: FlashcardProps) {
   const meanings = preferredMeanings(item, preferences.meaningPreference)
+  // A Chinese gloss has no examples of its own: borrow the dictionary's English ones.
+  const borrowExamples = preferences.showExamples && !meanings.some((meaning) => meaning.example)
   return (
     <div className={styles.stage}>
       <button
@@ -61,6 +64,7 @@ export function Flashcard({
           <span className={styles.backWord}>{item.word}</span>
           <span className={styles.meanings}>
             <MeaningList meanings={meanings} showExamples={preferences.showExamples} />
+            {borrowExamples && flipped && <ExampleSentences word={item.word} meanings={item.meanings} />}
           </span>
         </span>
       </button>

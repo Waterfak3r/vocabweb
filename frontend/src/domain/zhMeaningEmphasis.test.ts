@@ -57,4 +57,12 @@ describe('parseZhMeaning', () => {
     expect(parseZhMeaning('')).toEqual([])
     expect(parseZhMeaning(' \n ')).toEqual([])
   })
+
+  it('treats literal escaped line breaks from ECDICT as real ones', () => {
+    expect(render('第一个字母 A; 一个; 第一的\r\nart. [计] 累加器, 加法器')).toEqual([
+      '**第一个字母 A; 一个**; 第一的',
+      'art. **[计] 累加器, 加法器**',
+    ])
+    expect(render('n. 书\nv. 预订')).toEqual(['n. **书**', 'v. **预订**'])
+  })
 })

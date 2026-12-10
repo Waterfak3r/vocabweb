@@ -628,7 +628,8 @@ test("SqliteStudyStore preserves late look-alike distractors in large alphabetic
       words,
     });
     const studyPreferences: WordbookStudyPreferences = {
-      plan: { newWords: 20, dictation: 15, backlogReviews: 50 },
+      // Book order keeps "transform" first; this test is about distractors, not dealing order.
+      plan: { newWords: 20, dictation: 15, backlogReviews: 50, newWordOrder: "book" },
       modes: {
         new: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["meaning-choice"] },
         review: { meaningPreference: "zh", showExamples: true, showPhonetic: true, autoPlayAudio: false, exerciseTypes: ["meaning-choice"] },

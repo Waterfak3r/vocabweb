@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { createAccountAvatar, decodeAccountAvatar } from "../account-avatar.js";
 import { BaseStore, completedReviewLanes, effectiveStudyPreferences, type StudyResourceLimits, type StudyRoundSelectionContext } from "./store.js";
+import { orderNewWords, shouldShuffleNewWords } from "./new-word-order.js";
 import {
   clone,
   EMPTY,
@@ -915,6 +916,26 @@ export class SqliteStudyStore extends BaseStore {
         ? Math.min(context.groupSize, Math.max(1, context.preferences.plan.newWords))
         : Math.min(context.groupSize, Math.max(0, context.preferences.plan.newWords - completedToday));
       if (limit === 0) return [];
+      const order = context.preferences.plan.newWordOrder;
+      if (order !== "book") {
+        // Shuffled or automatic: rank the whole book (one indexed scan of id + word, a few ms for 5k words).
+        const rows = db.prepare(`
+          SELECT w.id, w.normalized_word AS word, COALESCE(s.fsrs_level, 0) AS level
+          FROM wordbook_words w
+          LEFT JOIN study_states s
+            ON s.client_id = ?
+            AND s.wordbook_id = w.wordbook_id
+            AND s.wordbook_word_id = w.id
+          WHERE w.client_id = ?
+            AND w.wordbook_id = ?
+            AND w.deleted_at IS NULL
+          ORDER BY w.position
+        `).all(context.clientId, context.clientId, context.wordbookId) as Array<{ id: string; word: string; level: number }>;
+        if (shouldShuffleNewWords(order, () => rows.map((row) => row.word))) {
+          return orderNewWords(rows.filter((row) => row.level === 0), true).slice(0, limit).map((row) => row.id);
+        }
+        return rows.filter((row) => row.level === 0).slice(0, limit).map((row) => row.id);
+      }
       return (db.prepare(`
         SELECT w.id
         FROM wordbook_words w

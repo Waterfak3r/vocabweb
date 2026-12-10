@@ -28,6 +28,8 @@ export type DictationDisplayPreferences = StudyDisplayPreferences & {
   requiredStreak?: DictationStreak
 }
 
+export type NewWordOrder = 'book' | 'shuffled'
+
 export type WordbookStudyPreferences = {
   plan: {
     newWords: number
@@ -35,6 +37,8 @@ export type WordbookStudyPreferences = {
     backlogReviews: number
     /** Words per flashcard group; defaults to 20. */
     groupSize?: number
+    /** Dealing order of new words; absent = automatic (A–Z books shuffled, others in book order). */
+    newWordOrder?: NewWordOrder
   }
   modes: {
     new: FlashcardDisplayPreferences
@@ -163,6 +167,7 @@ export function normalizeStudyPreferences(value: unknown): WordbookStudyPreferen
       ...(typeof plan.groupSize === 'number' && Number.isInteger(plan.groupSize) && plan.groupSize >= 5 && plan.groupSize <= 100
         ? { groupSize: plan.groupSize }
         : {}),
+      ...(plan.newWordOrder === 'book' || plan.newWordOrder === 'shuffled' ? { newWordOrder: plan.newWordOrder } : {}),
     },
     modes: {
       new: flashcardPreferences(modes.new, DEFAULT_STUDY_PREFERENCES.modes.new),

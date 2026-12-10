@@ -1,7 +1,7 @@
 import '../styles/workspace.css'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { Button } from '../components/ui/Button'
+import { Button, ButtonLink } from '../components/ui/Button'
 import { ConfirmDialog } from '../components/ui/ActionDialog'
 import { EmptyState } from '../components/ui/EmptyState'
 import { findPublishedUploadForWordbook } from '../components/marketplace/publishWordbook'
@@ -360,6 +360,8 @@ export function WordbookPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const resumeImportDraftId = searchParams.get(IMPORT_DRAFT_QUERY_PARAM)?.trim() || undefined
   const deepLinkMode = searchParams.get('mode')?.trim() || undefined
+  // `/wordbook?book=<id>`: open that book first (the marketplace links here right after joining).
+  const deepLinkBookRef = useRef(searchParams.get('book')?.trim() || undefined)
   const { user, loading: authLoading } = useAuth()
   const [books, setBooks] = useState<WorkspaceBook[]>([])
   const [favoriteCatalog, setFavoriteCatalog] = useState<CatalogWordbook[]>([])
@@ -598,7 +600,7 @@ export function WordbookPage() {
   // The book list does not depend on who is signed in (the session cookie decides server-side),
   // so it loads in parallel with the auth check instead of one round trip after it.
   // The first load leaves uploads to the auth effect below, which runs once auth is known.
-  useEffect(() => { void refreshMyWordbooks(undefined, false) }, [refreshMyWordbooks])
+  useEffect(() => { void refreshMyWordbooks(deepLinkBookRef.current, false) }, [refreshMyWordbooks])
   useEffect(() => {
     signedInRef.current = Boolean(user)
     if (!api || authLoading) return
@@ -1173,7 +1175,7 @@ export function WordbookPage() {
           </div>
         </div>
         <div className="workspace-book-list">{filteredBooks.map((book) => <button key={book.id} type="button" className={book.id === selectedBook?.id ? 'selected' : ''} onClick={() => selectWorkspaceBook(book.id)}><WorkspaceCover tone={book.tone} label={book.shortLabel} small /><span><strong>{book.title}</strong><small>{book.category ?? '未分类'} · {book.wordCount} 词</small></span></button>)}</div>
-        {!filteredBooks.length && <div className="workspace-filter-empty"><p>没有匹配的单词本</p><button type="button" onClick={() => { setBookQuery(''); setBookCategory('全部') }}>清除筛选</button></div>}
+        {!filteredBooks.length && books.length > 0 && <div className="workspace-filter-empty"><p>没有匹配的单词本</p><button type="button" onClick={() => { setBookQuery(''); setBookCategory('全部') }}>清除筛选</button></div>}
       </div>
       <WorkspaceCatalogGroup title="广场收藏" icon="star" collection="favorites" books={favoriteCatalog} />
       <WorkspaceCatalogGroup title="我的上传" icon="book" collection="uploads" books={uploadCatalog} onUpdate={openCatalogUpdate} />
@@ -1221,7 +1223,9 @@ export function WordbookPage() {
       <section className="workspace-page workspace-page-empty" aria-labelledby="workspace-empty-title">
         <h1 id="workspace-empty-title" className="workspace-visually-hidden">我的单词本</h1>
         {workspaceSidebar}
-        <div ref={workspaceMainRef} className="workspace-main"><section className="workspace-empty-page"><EmptyState title="还没有可用的学习词本" body={notice || '你仍可浏览左侧收藏和上传；选择“加入词本”后即可开始学习。'} action={<Button onClick={createBook}>创建单词本</Button>} /></section></div>
+        <div ref={workspaceMainRef} className="workspace-main"><section className="workspace-empty-page">{books.length > 0
+          ? <EmptyState title="没有符合筛选的词本" body={notice || '换个关键词或分类试试。'} action={<Button onClick={() => { setBookQuery(''); setBookCategory('全部') }}>清除筛选</Button>} />
+          : <EmptyState title="先选一本词书开始背" body={notice || '单词广场有四级、六级、考研、专四等现成词书，加入后就能开始背；也可以自己建一本，粘贴词表或上传文档导入。'} action={<span className="workspace-empty-actions"><ButtonLink to="/marketplace">去单词广场选词书</ButtonLink><Button variant="secondary" onClick={createBook}>自己创建单词本</Button></span>} />}</section></div>
       </section>
       {showImporter && <Suspense fallback={null}>
         <ImportWordbookDialog
@@ -1411,8 +1415,9 @@ export function WordbookPage() {
                 {categories.map((category) => <option key={category} value={category} />)}
               </datalist>
             </div>
-            <div className="workspace-progress-label"><span>学习进度</span><strong>{progress.percent}%</strong></div>
-            <div className="workspace-progress" role="progressbar" aria-label="词本学习进度" aria-valuenow={progress.percent} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${progress.percent}%` }} /></div>
+            {/* A big book shows 0% for days: say "<1%" and keep a sliver of bar once anything is learned. */}
+            <div className="workspace-progress-label"><span>学习进度</span><strong>{progress.percent < 1 && progress.mastered + progress.learning + progress.review > 0 ? '<1' : progress.percent}%</strong></div>
+            <div className="workspace-progress" role="progressbar" aria-label="词本学习进度" aria-valuenow={progress.percent} aria-valuemin={0} aria-valuemax={100}><i style={{ width: progress.percent < 1 && progress.mastered + progress.learning + progress.review > 0 ? '.5%' : `${progress.percent}%`, minWidth: progress.mastered + progress.learning + progress.review > 0 ? '.35rem' : undefined }} /></div>
             <div className="workspace-summary-stats levels-5" role="group" aria-label="熟练度分布">
               {wordLevelStatistics.map(({ level, label, count, share }) => (
                 <button
@@ -1442,7 +1447,7 @@ export function WordbookPage() {
         </section>
 
         <section className="workspace-plan">
-          <header><h2>今日学习计划</h2><span><button type="button" className="study-settings-entry" onClick={() => setSettingsSection('plan')}><WorkspaceIcon name="settings" />学习设置</button></span></header>
+          <header><h2>今日学习计划<small className="workspace-plan-book">{selectedBook.title}</small></h2><span><button type="button" className="study-settings-entry" onClick={() => setSettingsSection('plan')}><WorkspaceIcon name="settings" />学习设置</button></span></header>
           <div className="plan-cards">
             <PlanCard
               icon="book"
@@ -1693,7 +1698,10 @@ function StudyCalendar({ calendar, loading }: { calendar: StudyDashboard['calend
 }
 
 function StudyStreak({ days, loading }: { days: number | undefined; loading: boolean }) {
-  return <section className="study-streak"><h2><WorkspaceIcon name="fire" />连续学习</h2>{days === undefined ? <p className="workspace-data-state" role={loading ? 'status' : undefined}>{loading ? '正在载入连续学习数据。' : '连续学习数据暂不可用。'}</p> : <><strong>{days} <small>天</small></strong><p>继续保持！</p><div>{['一','二','三','四','五','六','日'].map((day, index) => <span key={day}><small>{day}</small><i className={index < Math.min(7, days) ? 'complete' : ''}>{index < Math.min(7, days) ? '✓' : ''}</i></span>)}</div></>}</section>
+  // This week, Monday first: a day is ticked when it falls inside the streak that ends today.
+  const todayIndex = (new Date().getDay() + 6) % 7
+  const ticked = (index: number) => days !== undefined && index <= todayIndex && todayIndex - index < days
+  return <section className="study-streak"><h2><WorkspaceIcon name="fire" />连续学习</h2>{days === undefined ? <p className="workspace-data-state" role={loading ? 'status' : undefined}>{loading ? '正在载入连续学习数据。' : '连续学习数据暂不可用。'}</p> : <><strong>{days} <small>天</small></strong><p>{days > 0 ? '继续保持！' : '今天学几个词，开始连续记录。'}</p><div>{['一','二','三','四','五','六','日'].map((day, index) => <span key={day}><small>{day}</small><i className={ticked(index) ? 'complete' : ''}>{ticked(index) ? '✓' : ''}</i></span>)}</div></>}</section>
 }
 
 const SETTINGS_TABS: Array<{ key: SettingsSection; label: string }> = [
@@ -1761,6 +1769,10 @@ function StudySettingsDialog({
     ...preferences,
     plan: { ...preferences.plan, [key]: Math.max(0, Math.min(999, Math.round(value || 0))) },
   })
+  const updateNewWordOrder = (value: string) => {
+    const { newWordOrder: _previous, ...plan } = preferences.plan
+    onChange({ ...preferences, plan: value === 'book' || value === 'shuffled' ? { ...plan, newWordOrder: value } : plan })
+  }
   const updateGroupSize = (value: number) => onChange({
     ...preferences,
     plan: { ...preferences.plan, groupSize: Math.max(5, Math.min(100, Math.round(Number.isFinite(value) ? value : DEFAULT_GROUP_SIZE))) },
@@ -1819,6 +1831,7 @@ function StudySettingsDialog({
       {section === 'plan' ? <div className="study-plan-settings">
         <label><span><strong>每日新词</strong><small>每天计划学习的未学习单词数</small></span><input type="number" min="0" max="999" inputMode="numeric" value={preferences.plan.newWords} onChange={(event) => updatePlan('newWords', Number(event.target.value))} /><em>词</em></label>
         <label><span><strong>每组词数</strong><small>每组学完会看到错词和今天剩余任务，5–100</small></span><GroupSizeInput value={preferences.plan.groupSize ?? DEFAULT_GROUP_SIZE} onCommit={updateGroupSize} /><em>词</em></label>
+        <label><span><strong>新词顺序</strong><small>自动：按字母排列的词本（如四级、专四）打乱出词，其他词本按原顺序</small></span><select value={preferences.plan.newWordOrder ?? ''} onChange={(event) => updateNewWordOrder(event.target.value)}><option value="">自动</option><option value="shuffled">打乱</option><option value="book">按词本顺序</option></select><em /></label>
         <label><span><strong>每日听写</strong><small>每轮听写抽取的单词数</small></span><input type="number" min="0" max="999" inputMode="numeric" value={preferences.plan.dictation} onChange={(event) => updatePlan('dictation', Number(event.target.value))} /><em>词</em></label>
         <label><span><strong>每日积压上限</strong><small>标准复习中最多混入的历史过期单词；设为 0 可完全隔离</small></span><input type="number" min="0" max="999" inputMode="numeric" value={preferences.plan.backlogReviews} onChange={(event) => updatePlan('backlogReviews', Number(event.target.value))} /><em>词</em></label>
         {preferences.plan.newWords >= 200 && <p className="study-load-warning">当前新词量较高。新词之后的复习量会随之增加，建议按长期可坚持的复习量调整计划。</p>}

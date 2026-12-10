@@ -14,7 +14,8 @@ export function MeaningList({ meanings, showExamples = true }: MeaningListProps)
     <ol className="meaning-list">
       {meanings.map((meaning, index) => (
         <li className="meaning-item" key={`${meaning.pos}-${index}`}>
-          <PosBadge pos={meaning.pos} />
+          {/* The whole-gloss Chinese pseudo part of speech: its lines carry their own n./vt. labels. */}
+          {meaning.pos !== '中文' && <PosBadge pos={meaning.pos} />}
           <div className="meaning-text">
             <p className="meaning-definition"><MeaningText text={meaning.definition} /></p>
             {showExamples && meaning.example && (

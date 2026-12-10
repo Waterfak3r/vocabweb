@@ -26,6 +26,7 @@ import {
   retainedFsrsState, studyReplay, studyReviewLane, studyStateOf, studyStates,
   type FsrsContext, type StudyReviewLane, type WordStudyState,
 } from "./fsrs.js";
+import { orderNewWords, shouldShuffleNewWords } from "./new-word-order.js";
 import type { ClientData, State } from "./ladder.js";
 import type {
   AccountAvatar, AccountAvatarInput, AccountStudyProfile, AccountUser, BatchWordInput, BatchWordResult, CatalogAuthor, CatalogCard, CatalogConflict, CatalogContribution, CatalogContributionView,
@@ -1714,7 +1715,10 @@ export abstract class BaseStore implements StudyStore {
         let selected: WordbookWord[] = [];
         if (input.mode === "new") {
           const completedToday = book.words.filter((word) => studyStateOf(states, word.id).firstLearnedDay === today).length;
-          const unstudied = book.words.filter((word) => studyStateOf(states, word.id).level === 0);
+          const unstudied = orderNewWords(
+            book.words.filter((word) => studyStateOf(states, word.id).level === 0),
+            shouldShuffleNewWords(preferences.plan.newWordOrder, () => book.words.map((word) => word.word)),
+          );
           if (scope === "ahead") {
             selected = unstudied.slice(0, Math.min(groupSize, Math.max(1, preferences.plan.newWords)));
           } else {

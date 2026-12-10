@@ -333,3 +333,9 @@
   .mini-collection strong,
   .mini-collection small { max-width: 100%; }
 }
+
+/* Join feedback: a pending label while the copy is made, then a way straight into studying it. */
+.join-book:disabled { cursor: progress; opacity: .72; }
+.join-book.added { display: inline-flex; align-items: center; border: 1px solid var(--accent); background: transparent; color: var(--accent-strong); text-decoration: none; }
+.join-book.added:hover { background: var(--accent-soft); }
+.market-joined-note a { margin-left: .5rem; color: inherit; font-weight: 700; }

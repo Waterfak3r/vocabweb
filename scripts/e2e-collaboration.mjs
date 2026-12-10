@@ -181,7 +181,7 @@ async function main() {
 
     await contributor.goto(`/marketplace/${catalog.id}`);
     await contributor.getByRole("button", { name: "加入词本" }).click();
-    await contributor.getByRole("button", { name: "已加入词本" }).waitFor();
+    await contributor.getByRole("link", { name: "去背单词", exact: true }).waitFor();
     const contributorBooks = await api(contributor, "/api/my/wordbooks");
     const joined = contributorBooks.find((book) => book.sourceCatalogId === catalog.id);
     assert(joined);

@@ -860,3 +860,21 @@
 .workspace-plan > header .study-settings-entry { min-height: 2.25rem; padding: .3rem .75rem; border: 1px solid var(--input-border); border-radius: .45rem; background: var(--accent-soft); }
 @media (max-width: 1240px) { .workspace-rail { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 640px) { .workspace-rail { grid-template-columns: 1fr; } }
+
+/* Phones: today's plan is the reason to open this page, so it comes before the book overview. */
+.workspace-plan-book { display: none; }
+@media (max-width: 640px) {
+  .workspace-main > .workspace-notice { order: -2; }
+  .workspace-main > .workspace-plan { order: -1; }
+  .workspace-plan-book { display: block; margin-top: .15rem; overflow: hidden; color: var(--muted); font-family: var(--font-sans); font-size: .8rem; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+  .overview-actions { grid-template-columns: 1fr 1fr; }
+}
+
+/* Touch screens have no keyboard: drop the shortcut legend and the key letters on buttons. */
+@media (hover: none) and (pointer: coarse) {
+  .shortcut-hint,
+  .study-verdict b,
+  .study-reveal > button b,
+  .study-undo b { display: none; }
+}
+.workspace-empty-actions { display: flex; flex-wrap: wrap; gap: .6rem; }

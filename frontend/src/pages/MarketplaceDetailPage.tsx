@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { ContributorAvatars } from '../components/account/ContributorAvatars'
 import { MeaningText } from '../components/word/ZhMeaningText'
-import { Button } from '../components/ui/Button'
+import { Button, ButtonLink } from '../components/ui/Button'
 import { EmptyState } from '../components/ui/EmptyState'
 import { ContributionSubmitDialog } from '../components/marketplace/ContributionSubmitDialog'
 import {
@@ -79,6 +79,8 @@ export function MarketplaceDetailPage() {
   const [wordsError, setWordsError] = useState('')
   const [wordsReload, setWordsReload] = useState(0)
   const [message, setMessage] = useState('')
+  const [joining, setJoining] = useState(false)
+  const [joinedWordbookId, setJoinedWordbookId] = useState('')
   const [preparingContribution, setPreparingContribution] = useState(false)
   const [contributionBookId, setContributionBookId] = useState<string | null>(null)
   const contributionTriggerRef = useRef<HTMLElement | null>(null)
@@ -198,9 +200,11 @@ export function MarketplaceDetailPage() {
   }
 
   async function join() {
-    if (!api || !book || book.added) return
+    if (!api || !book || book.added || joining) return
+    setJoining(true)
     try {
       const result = await api.addCatalog(book.id)
+      setJoinedWordbookId(result.wordbook.id)
       setBook((current) => current?.id === book.id ? {
         ...current,
         added: true,
@@ -209,6 +213,8 @@ export function MarketplaceDetailPage() {
       setMessage(result.created ? `已加入「${book.title}」。` : '该词本已在你的学习词本中。')
     } catch {
       setMessage('加入词本失败，请稍后重试。')
+    } finally {
+      setJoining(false)
     }
   }
 
@@ -295,7 +301,9 @@ export function MarketplaceDetailPage() {
         </div>
         <div className="market-detail-actions">
           <Button variant="secondary" onClick={() => void toggleFavorite()}>{book.favorited ? '取消收藏' : '收藏'} · {book.favoriteCount}</Button>
-          <Button disabled={book.added} onClick={() => void join()}>{book.added ? '已加入词本' : '加入词本'}</Button>
+          {book.added
+            ? <ButtonLink to={joinedWordbookId ? `/wordbook?book=${encodeURIComponent(joinedWordbookId)}` : '/wordbook'}>去背单词</ButtonLink>
+            : <Button disabled={joining} onClick={() => void join()}>{joining ? '加入中…' : '加入词本'}</Button>}
         </div>
       </header>
       {(message || error) && <p className="market-sync-note" role="status">{message || error}</p>}

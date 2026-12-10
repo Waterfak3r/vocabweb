@@ -317,9 +317,13 @@ export interface DictationDisplayPreferences extends StudyDisplayPreferences {
   /** Consecutive correct spellings needed to finish a dictation word. Absent means 2. */
   requiredStreak?: 1 | 2 | 3;
 }
+export type NewWordOrder = "book" | "shuffled";
 export interface WordbookStudyPreferences {
-  /** `groupSize` (absent = 20) caps how many words one review/new round contains. */
-  plan: { newWords: number; dictation: number; backlogReviews: number; groupSize?: number };
+  /**
+   * `groupSize` (absent = 20) caps how many words one review/new round contains. `newWordOrder`
+   * (absent = automatic: shuffled when the book is in A–Z order, book order otherwise).
+   */
+  plan: { newWords: number; dictation: number; backlogReviews: number; groupSize?: number; newWordOrder?: NewWordOrder };
   modes: {
     new: FlashcardDisplayPreferences;
     review: FlashcardDisplayPreferences;
