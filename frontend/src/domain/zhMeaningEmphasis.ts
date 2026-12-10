@@ -83,7 +83,8 @@ function parseLine(line: string, fieldAsGeneral = false): ZhMeaningLine {
 
 /** Lines of a Chinese gloss with the primary senses marked. Pure and cheap: safe to call per render. */
 export function parseZhMeaning(text: string): ZhMeaningLine[] {
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  // A few ECDICT glosses carry escaped line breaks as literal text (`第一的\r`): treat them as breaks.
+  const lines = text.replace(/\\r\\n|\\[rn]/g, '\n').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
   const parsed = lines.map((line) => parseLine(line))
   if (parsed.some((line) => line.segments.some((segment) => segment.primary))) return parsed
   const firstField = lines.findIndex((line) => FIELD_LABEL.test(line))

@@ -76,9 +76,10 @@ function emptyRoundCopy(scope: StudyRoundScope, mode: StudyRoundMode) {
 function shortMeaning(item: LearningQueueItem | undefined): { pos?: string; definition?: string } {
   if (!item) return {}
   const first = item.meanings.find((meaning) => meaning.definition.trim()) ?? item.meanings[0]
-  const zh = item.zhMeaning?.split(/\r?\n/).map((line) => line.trim()).find(Boolean)
+  const zh = item.zhMeaning?.replace(/\\r\\n|\\[rn]/g, '\n').split(/\r?\n/).map((line) => line.trim()).find(Boolean)
   const definition = zh || first?.definition.trim()
-  const pos = first?.pos?.trim() || undefined
+  // A Chinese line carries its own part of speech (`vt. 放弃`); the English one would not match it.
+  const pos = zh ? undefined : first?.pos?.trim() || undefined
   return { ...(pos ? { pos } : {}), ...(definition ? { definition } : {}) }
 }
 
@@ -447,6 +448,13 @@ export function SyncedFlashcardRound({
   const roundFinished = Boolean(session && session.base.wordIds.length > 0 && !session.reveal
     && (session.progress.queue.length === 0 || session.progress.completedAt))
   const allSynced = syncStatus === 'idle'
+  // Nothing more is coming in this round: send the tail now instead of after the idle timer, so the
+  // summary's "today's remaining" and the plan behind the window are up to date at once.
+  useEffect(() => {
+    if (!roundFinished) return
+    const syncer = syncerRef.current
+    if (syncer && syncer.pending > 0) void syncer.flush()
+  }, [roundFinished, session?.progress.revision])
   useEffect(() => {
     if (!api || !roundFinished || !allSynced) return
     let active = true

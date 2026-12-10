@@ -1263,3 +1263,34 @@
   border-left: 1px solid var(--rule);
   line-height: 1.75;
 }
+
+/* Dictionary example sentences next to a Chinese gloss (card back, lookup). */
+.word-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.75rem;
+  padding-top: 0.65rem;
+  border-top: 1px dashed var(--rule);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.word-examples-label {
+  font-size: var(--text-xs);
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.word-example {
+  display: block;
+  color: color-mix(in srgb, var(--ink) 82%, transparent);
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.word-example strong {
+  font-style: normal;
+  font-weight: 700;
+  color: var(--ink);
+}

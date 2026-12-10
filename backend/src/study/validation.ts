@@ -153,6 +153,8 @@ export function parseWordbookStudyPreferences(value: unknown): WordbookStudyPref
   const groupSize = value.plan.groupSize === undefined ? undefined
     : typeof value.plan.groupSize === "number" && Number.isInteger(value.plan.groupSize) && value.plan.groupSize >= 5 && value.plan.groupSize <= 100
       ? value.plan.groupSize : null;
+  const newWordOrder = value.plan.newWordOrder === undefined ? undefined
+    : value.plan.newWordOrder === "book" || value.plan.newWordOrder === "shuffled" ? value.plan.newWordOrder : null;
   const requiredStreakSource = isJsonObject(value.modes.dictation) ? value.modes.dictation.requiredStreak : undefined;
   const requiredStreak = requiredStreakSource === undefined ? undefined
     : requiredStreakSource === 1 || requiredStreakSource === 2 || requiredStreakSource === 3 ? requiredStreakSource : null;
@@ -165,6 +167,7 @@ export function parseWordbookStudyPreferences(value: unknown): WordbookStudyPref
     || dictationCount === null
     || backlogReviews === null
     || groupSize === null
+    || newWordOrder === null
     || requiredStreak === null
     || !newMode
     || !review
@@ -182,7 +185,13 @@ export function parseWordbookStudyPreferences(value: unknown): WordbookStudyPref
     ...(requiredStreak !== undefined ? { requiredStreak } : {}),
   };
   return {
-    plan: { newWords, dictation: dictationCount, backlogReviews, ...(groupSize !== undefined ? { groupSize } : {}) },
+    plan: {
+      newWords,
+      dictation: dictationCount,
+      backlogReviews,
+      ...(groupSize !== undefined ? { groupSize } : {}),
+      ...(newWordOrder !== undefined ? { newWordOrder } : {}),
+    },
     modes: { new: newMode, review, dictation },
   };
 }
@@ -367,7 +376,8 @@ export function parseStartStudyRound(value: unknown): StartStudyRoundInput | nul
     : value.scope === "standard" || value.scope === "backlog" || value.scope === "ahead"
       ? value.scope
       : null;
-  if (!wordbookId || !mode || !scope || (mode === "new" && scope !== "standard")) return null;
+  // New words have no backlog lane; "ahead" is the next batch after the daily plan is done.
+  if (!wordbookId || !mode || !scope || (mode === "new" && scope === "backlog")) return null;
   return { wordbookId, mode, scope };
 }
 /** Oldest answer age a sync may claim: one study-round lifetime. */

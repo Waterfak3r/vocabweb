@@ -241,6 +241,8 @@ export function MarketplacePage() {
   const [favoritesCatalog, setFavoritesCatalog] = useState<CatalogWordbook[] | null>(() => initialCatalogSnapshot?.favorites ?? null)
   const [visibilityUpdatingIds, setVisibilityUpdatingIds] = useState<Set<string>>(() => new Set())
   const [syncMessage, setSyncMessage] = useState('')
+  const [joiningIds, setJoiningIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [joined, setJoined] = useState<{ title: string; wordbookId: string } | null>(null)
   const [loadError, setLoadError] = useState('')
 
   useEffect(() => {
@@ -416,8 +418,19 @@ export function MarketplacePage() {
   }
 
   async function joinBook(book: MarketplaceBook) {
-    if (!api) return
-    try { await api.addCatalog(book.id); await refreshRemote(); setSyncMessage(`已加入「${book.title}」。`) } catch { setSyncMessage('加入词本失败，请稍后重试。') }
+    if (!api || joiningIds.has(book.id)) return
+    setJoiningIds((current) => new Set(current).add(book.id))
+    setJoined(null)
+    try {
+      const { wordbook } = await api.addCatalog(book.id)
+      await refreshRemote()
+      setSyncMessage('')
+      setJoined({ title: book.title, wordbookId: wordbook.id })
+    } catch {
+      setSyncMessage('加入词本失败，请稍后重试。')
+    } finally {
+      setJoiningIds((current) => { const next = new Set(current); next.delete(book.id); return next })
+    }
   }
 
   function deleteUpload(book: MarketplaceBook) {
@@ -544,6 +557,7 @@ export function MarketplacePage() {
 
         <div className="market-content">
           {(syncMessage || loadError) && <p className="market-sync-note" role="status">{syncMessage || loadError}</p>}
+          {joined && !syncMessage && !loadError && <p className="market-sync-note market-joined-note" role="status">已加入「{joined.title}」。<Link to={`/wordbook?book=${encodeURIComponent(joined.wordbookId)}`}>去背单词 →</Link></p>}
           {collection !== 'all' && <div className="market-collection-heading"><div><p className="marginal">个人集合</p><h2>{collection === 'favorites' ? '我的全部收藏' : '我的全部上传'}</h2></div><Link to="/marketplace">返回全部词库</Link></div>}
           <div className="market-toolbar"><div className="category-tabs" role="tablist" aria-label="词库类别">{MARKETPLACE_CATEGORIES.map((category) => <button key={category} type="button" role="tab" aria-selected={activeCategory === category} className={activeCategory === category ? 'active' : ''} onClick={() => setActiveCategory(category)}>{category}</button>)}</div><div className="view-controls"><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)} aria-label="排序"><option value="popular">推荐排序</option><option value="latest">最近更新</option></select><button className={view === 'grid' ? 'active' : ''} type="button" aria-label="网格视图" onClick={() => setView('grid')}><MarketplaceIcon name="grid" /></button><button className={view === 'list' ? 'active' : ''} type="button" aria-label="列表视图" onClick={() => setView('list')}><MarketplaceIcon name="list" /></button></div></div>
           {activeCatalog === null ? (
@@ -584,7 +598,9 @@ export function MarketplacePage() {
                           <button type="button" className="delete-upload" onClick={() => void deleteUpload(book)}>删除</button>
                         </span>
                       ) : (
-                        <button type="button" className="join-book" onClick={() => void joinBook(book)}>{book.added ? '已加入词本' : '加入词本'}</button>
+                        book.added
+                          ? <Link className="join-book added" to="/wordbook">去背单词</Link>
+                          : <button type="button" className="join-book" disabled={joiningIds.has(book.id)} onClick={() => void joinBook(book)}>{joiningIds.has(book.id) ? '加入中…' : '加入词本'}</button>
                       )}
                     </div>
                   </div>

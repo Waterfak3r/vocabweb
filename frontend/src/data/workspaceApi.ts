@@ -550,6 +550,7 @@ function parseWordbookStudyPreferences(value: unknown): WordbookStudyPreferences
   const dictationCount = count(value.plan.dictation)
   const backlogReviews = value.plan.backlogReviews === undefined ? 50 : count(value.plan.backlogReviews)
   const groupSize = value.plan.groupSize === undefined ? undefined : count(value.plan.groupSize)
+  const newWordOrder = value.plan.newWordOrder === 'book' || value.plan.newWordOrder === 'shuffled' ? value.plan.newWordOrder : undefined
   const requiredStreak = isRecord(value.modes.dictation) ? value.modes.dictation.requiredStreak : undefined
   const newMode = parseFlashcardPreferences(value.modes.new)
   const review = parseFlashcardPreferences(value.modes.review)
@@ -577,7 +578,13 @@ function parseWordbookStudyPreferences(value: unknown): WordbookStudyPreferences
     ...(requiredStreak !== undefined ? { requiredStreak } : {}),
   }
   return {
-    plan: { newWords, dictation: dictationCount, backlogReviews, ...(groupSize !== undefined ? { groupSize } : {}) },
+    plan: {
+      newWords,
+      dictation: dictationCount,
+      backlogReviews,
+      ...(groupSize !== undefined ? { groupSize } : {}),
+      ...(newWordOrder !== undefined ? { newWordOrder } : {}),
+    },
     modes: { new: newMode, review, dictation },
   }
 }
